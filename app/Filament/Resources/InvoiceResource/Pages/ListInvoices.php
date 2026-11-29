@@ -9,6 +9,8 @@ use Filament\Resources\Pages\ListRecords;
 
 class ListInvoices extends ListRecords
 {
+    public const UPCOMING_PREVIEW_LIMIT = 4;
+
     protected static string $resource = InvoiceResource::class;
 
     protected static string $view = 'filament.resources.invoice-resource.pages.list-invoices';
@@ -17,11 +19,18 @@ class ListInvoices extends ListRecords
 
     public string $statusModalSearch = '';
 
+    public bool $showAllUpcomingEvents = false;
+
     protected function getHeaderActions(): array
     {
         return [
             Actions\CreateAction::make(),
         ];
+    }
+
+    public function toggleUpcomingEvents(): void
+    {
+        $this->showAllUpcomingEvents = ! $this->showAllUpcomingEvents;
     }
 
     public function openStatusModal(string $status): void
@@ -70,6 +79,8 @@ class ListInvoices extends ListRecords
 
         return [
             'upcomingEvents' => $upcomingEvents,
+            'upcomingPreviewLimit' => self::UPCOMING_PREVIEW_LIMIT,
+            'showAllUpcomingEvents' => $this->showAllUpcomingEvents,
             'upcomingWindowLabel' => InvoiceSummaryService::formatEventDateRange($today, $endWindow),
             'paymentSummaryCards' => $paymentSummaryCards,
             'selectedPaymentStatus' => $this->selectedPaymentStatus,

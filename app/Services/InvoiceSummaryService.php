@@ -28,6 +28,26 @@ class InvoiceSummaryService
     public const STATUS_CANCELLED = 'Dibatalkan';
 
     /**
+     * Singkatan nama bulan Bahasa Indonesia untuk komponen Date Badge agenda.
+     *
+     * @var array<int, string>
+     */
+    private const SHORT_MONTH_NAMES = [
+        1 => 'Jan',
+        2 => 'Feb',
+        3 => 'Mar',
+        4 => 'Apr',
+        5 => 'Mei',
+        6 => 'Jun',
+        7 => 'Jul',
+        8 => 'Agu',
+        9 => 'Sep',
+        10 => 'Okt',
+        11 => 'Nov',
+        12 => 'Des',
+    ];
+
+    /**
      * Tiga kategori status pembayaran aktual yang dipantau pada kartu ringkasan
      * (Invoice Draft dan Dibatalkan tidak dimasukkan).
      *
@@ -101,10 +121,10 @@ class InvoiceSummaryService
             $daysUntil = (int) $today->diffInDays($start, false);
 
             if ($start->lt($today) && $end->gte($today)) {
-                $relativeLabel = 'Berlangsung';
+                $relativeLabel = 'Sedang berlangsung';
                 $isUrgent = true;
             } elseif ($daysUntil === 0) {
-                $relativeLabel = 'Hari Ini';
+                $relativeLabel = 'Hari ini';
                 $isUrgent = true;
             } elseif ($daysUntil === 1) {
                 $relativeLabel = 'Besok';
@@ -115,6 +135,7 @@ class InvoiceSummaryService
             }
 
             $amounts = $this->resolvePaymentAmounts($invoice);
+            $dateBadge = self::formatDateBadge($invoice->event_date, $invoice->event_end_date);
 
             return [
                 'id' => (int) $invoice->id,
@@ -123,6 +144,7 @@ class InvoiceSummaryService
                 'client_name' => (string) $invoice->client_name,
                 'event_location' => (string) ($invoice->event_location ?? ''),
                 'event_date_label' => self::formatEventDateRange($invoice->event_date, $invoice->event_end_date),
+                'date_badge' => $dateBadge,
                 'relative_day_label' => $relativeLabel,
                 'is_urgent' => $isUrgent,
                 'total' => $amounts['total'],
@@ -338,6 +360,42 @@ class InvoiceSummaryService
         return $startDate->day.' '.$startMonth.' '.$startDate->year
             .' – '
             .$endDate->day.' '.$endMonth.' '.$endDate->year;
+    }
+
+    /**
+     * Data presentasi Date Badge berbentuk kotak tanggal untuk agenda event.
+     *
+     * @return array{month_label: string, day_label: string, is_multi_day: bool}
+     */
+    public static function formatDateBadge(?CarbonInterface $startDate, ?CarbonInterface $endDate = null): array
+    {
+        if (! $startDate) {
+            return [
+                'month_label' => '-',
+                'day_label' => '-',
+                'is_multi_day' => false,
+            ];
+        }
+
+        $startMonth = self::SHORT_MONTH_NAMES[(int) $startDate->month] ?? '';
+
+        if (! $endDate || $endDate->format('Y-m-d') <= $startDate->format('Y-m-d')) {
+            return [
+                'month_label' => $startMonth,
+                'day_label' => (string) $startDate->day,
+                'is_multi_day' => false,
+            ];
+        }
+
+        $endMonth = self::SHORT_MONTH_NAMES[(int) $endDate->month] ?? '';
+        $sameMonth = (int) $startDate->year === (int) $endDate->year
+            && (int) $startDate->month === (int) $endDate->month;
+
+        return [
+            'month_label' => $sameMonth ? $startMonth : ($startMonth.'–'.$endMonth),
+            'day_label' => $startDate->day.'–'.$endDate->day,
+            'is_multi_day' => true,
+        ];
     }
 
     /**
