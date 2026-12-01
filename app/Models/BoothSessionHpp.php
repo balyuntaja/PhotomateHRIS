@@ -126,7 +126,8 @@ class BoothSessionHpp extends Model
 
     public function scopeInPeriod(Builder $query, \Carbon\CarbonInterface $start, \Carbon\CarbonInterface $end): Builder
     {
-        return $query->whereBetween('report_date', [$start->toDateString(), $end->toDateString()]);
+        return $query->whereDate('report_date', '>=', $start->toDateString())
+            ->whereDate('report_date', '<=', $end->toDateString());
     }
 
     // ==========================================

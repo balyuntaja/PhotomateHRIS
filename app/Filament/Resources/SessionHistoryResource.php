@@ -104,12 +104,20 @@ class SessionHistoryResource extends Resource
                     })
                     ->toggleable(),
 
-                Tables\Columns\TextColumn::make('total_sessions')
+                Tables\Columns\TextColumn::make('total_transactions')
                     ->label('Total Sesi')
-                    ->formatStateUsing(fn ($state) => $state . ' sesi')
+                    ->formatStateUsing(fn ($state) => number_format((int) $state, 0, ',', '.') . ' sesi')
                     ->alignCenter()
                     ->badge()
                     ->color('info')
+                    ->sortable(),
+
+                Tables\Columns\TextColumn::make('total_sessions')
+                    ->label('Total Lembar')
+                    ->formatStateUsing(fn ($state) => number_format((int) $state, 0, ',', '.') . ' lembar')
+                    ->alignCenter()
+                    ->badge()
+                    ->color('gray')
                     ->sortable(),
 
                 Tables\Columns\TextColumn::make('total_qris_amount')

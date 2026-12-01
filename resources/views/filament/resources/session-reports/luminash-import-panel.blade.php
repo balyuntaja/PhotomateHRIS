@@ -101,8 +101,9 @@
                 @if ($this->luminashFileState === 'imported' && $this->luminashImportResult)
                     <div class="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
                         Impor berhasil:
-                        {{ number_format($this->luminashImportResult['imported_count'], 0, ',', '.') }} transaksi keuangan dicatat,
-                        {{ number_format($this->luminashImportResult['session_report_count'], 0, ',', '.') }} rekap sesi Golio dibuat,
+                        {{ number_format($this->luminashImportResult['imported_count'], 0, ',', '.') }} sesi
+                        ({{ number_format($this->luminashImportResult['total_sheets'] ?? $this->luminashImportResult['imported_count'], 0, ',', '.') }} lembar cetak)
+                        dicatat ke {{ number_format($this->luminashImportResult['session_report_count'], 0, ',', '.') }} rekap sesi Golio,
                         total {{ \App\Utils\RupiahHelper::format($this->luminashImportResult['total_imported_amount']) }}.
                     </div>
                 @endif
@@ -139,13 +140,14 @@
         @php
             $cards = [
                 ['label' => 'Total Baris CSV', 'value' => number_format($luminashSummary['total_rows'], 0, ',', '.'), 'color' => 'text-gray-900 dark:text-gray-100'],
-                ['label' => 'Lolos Impor', 'value' => number_format($luminashSummary['imported'], 0, ',', '.'), 'color' => 'text-emerald-600 dark:text-emerald-400'],
+                ['label' => 'Total Sesi (Lolos Impor)', 'value' => number_format($luminashSummary['imported'], 0, ',', '.') . ' sesi', 'color' => 'text-sky-600 dark:text-sky-400'],
                 ['label' => 'Dikecualikan: Incomplete', 'value' => number_format($luminashSummary['excluded_incomplete'], 0, ',', '.'), 'color' => 'text-amber-600 dark:text-amber-400'],
                 ['label' => 'Dikecualikan: Voucher', 'value' => number_format($luminashSummary['excluded_voucher'], 0, ',', '.'), 'color' => 'text-sky-600 dark:text-sky-400'],
                 ['label' => 'Dikecualikan: Status Lain', 'value' => number_format($luminashSummary['excluded_unknown_status'], 0, ',', '.'), 'color' => 'text-amber-600 dark:text-amber-400'],
                 ['label' => 'Duplikat', 'value' => number_format($luminashSummary['duplicate'], 0, ',', '.'), 'color' => 'text-gray-500 dark:text-gray-400'],
                 ['label' => 'Data Tidak Valid', 'value' => number_format($luminashSummary['invalid'], 0, ',', '.'), 'color' => 'text-rose-600 dark:text-rose-400'],
             ];
+            $totalSheetsSummary = $luminashSummary['total_sheets'] ?? ($luminashSummary['total_prints'] + $luminashSummary['total_extra_prints']);
         @endphp
 
         <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -157,6 +159,16 @@
             @endforeach
 
             <x-filament::card>
+                <div class="text-sm text-gray-500 dark:text-gray-400">Total Lembar Cetak</div>
+                <div class="mt-1 text-2xl font-semibold text-emerald-600 dark:text-emerald-400">
+                    {{ number_format($totalSheetsSummary, 0, ',', '.') }} lembar
+                </div>
+                <div class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    Base: {{ number_format($luminashSummary['total_prints'], 0, ',', '.') }} · Extra: {{ number_format($luminashSummary['total_extra_prints'], 0, ',', '.') }}
+                </div>
+            </x-filament::card>
+
+            <x-filament::card>
                 <div class="text-sm text-gray-500 dark:text-gray-400">Total Nominal Lolos Impor</div>
                 <div class="mt-1 text-2xl font-semibold text-primary-600 dark:text-primary-400">
                     {{ \App\Utils\RupiahHelper::format($luminashSummary['total_amount']) }}
@@ -166,23 +178,13 @@
             @foreach ($luminashSummary['by_payment_method'] as $method => $detail)
                 <x-filament::card>
                     <div class="text-sm text-gray-500 dark:text-gray-400">
-                        {{ $method === 'CASH' ? 'Tunai' : ucfirst(strtolower($method)) }} · {{ number_format($detail['count'], 0, ',', '.') }} transaksi
+                        {{ $method === 'CASH' ? 'Tunai' : ucfirst(strtolower($method)) }} · {{ number_format($detail['count'], 0, ',', '.') }} sesi · {{ number_format($detail['sheets'] ?? $detail['count'], 0, ',', '.') }} lembar
                     </div>
                     <div class="mt-1 text-2xl font-semibold text-gray-900 dark:text-gray-100">
                         {{ \App\Utils\RupiahHelper::format($detail['amount']) }}
                     </div>
                 </x-filament::card>
             @endforeach
-
-            <x-filament::card>
-                <div class="text-sm text-gray-500 dark:text-gray-400">Total Cetakan</div>
-                <div class="mt-1 text-2xl font-semibold text-gray-900 dark:text-gray-100">
-                    {{ number_format($luminashSummary['total_prints'], 0, ',', '.') }}
-                    <span class="text-sm font-normal text-gray-500 dark:text-gray-400">
-                        (+{{ number_format($luminashSummary['total_extra_prints'], 0, ',', '.') }} tambahan)
-                    </span>
-                </div>
-            </x-filament::card>
 
             <x-filament::card>
                 <div class="text-sm text-gray-500 dark:text-gray-400">Periode Transaksi di CSV</div>
@@ -210,6 +212,8 @@
                             <th class="px-3 py-2">Payment Method</th>
                             <th class="px-3 py-2 text-right">Amount</th>
                             <th class="px-3 py-2 text-center">Print Count</th>
+                            <th class="px-3 py-2 text-center">Extra Prints</th>
+                            <th class="px-3 py-2 text-center">Total Lembar</th>
                             <th class="px-3 py-2">Status</th>
                             <th class="px-3 py-2">Voucher Code</th>
                             <th class="px-3 py-2">Hasil Validasi</th>
@@ -224,7 +228,9 @@
                                 <td class="px-3 py-2 text-right whitespace-nowrap">
                                     {{ $row['amount'] !== null ? \App\Utils\RupiahHelper::format($row['amount']) : ($row['amount_raw'] ?? '-') }}
                                 </td>
-                                <td class="px-3 py-2 text-center">{{ $row['print_count'] ?? '-' }}{{ $row['extra_prints'] ? ' (+' . $row['extra_prints'] . ')' : '' }}</td>
+                                <td class="px-3 py-2 text-center">{{ $row['print_count'] ?? '-' }}</td>
+                                <td class="px-3 py-2 text-center">{{ $row['extra_prints'] ?? 0 }}</td>
+                                <td class="px-3 py-2 text-center font-semibold">{{ $row['sheet_count'] ?? '-' }}</td>
                                 <td class="px-3 py-2">{{ $row['status_raw'] ?? '-' }}</td>
                                 <td class="px-3 py-2 font-mono text-xs">{{ $row['voucher_code'] ?? '-' }}</td>
                                 <td class="px-3 py-2">

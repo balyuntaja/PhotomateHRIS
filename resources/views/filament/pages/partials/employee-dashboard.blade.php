@@ -338,6 +338,7 @@
                             <th class="px-4 py-3">Tanggal</th>
                             <th class="px-4 py-3">Cabang</th>
                             <th class="px-4 py-3 text-center">Total Sesi</th>
+                            <th class="px-4 py-3 text-center">Total Lembar</th>
                             <th class="px-4 py-3 text-right">Total Nominal</th>
                             <th class="px-4 py-3">Status</th>
                             <th class="px-4 py-3 text-right">Aksi</th>
@@ -361,6 +362,11 @@
                                 <td class="whitespace-nowrap px-4 py-3 text-center">
                                     <span class="inline-flex items-center rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
                                         {{ number_format($report['sessions_count'], 0, ',', '.') }} sesi
+                                    </span>
+                                </td>
+                                <td class="whitespace-nowrap px-4 py-3 text-center">
+                                    <span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                        {{ number_format($report['sheets_count'], 0, ',', '.') }} lembar
                                     </span>
                                 </td>
                                 <td class="whitespace-nowrap px-4 py-3 text-right font-mono font-semibold text-slate-900 dark:text-slate-100">

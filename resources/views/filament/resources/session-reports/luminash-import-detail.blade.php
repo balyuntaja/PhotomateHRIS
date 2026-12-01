@@ -6,7 +6,8 @@
         'Cabang Tujuan' => $batch->cabang?->nama_cabang ?? '-',
         'Periode Transaksi' => $batch->period_label,
         'Total Baris Dibaca' => number_format($batch->total_rows, 0, ',', '.'),
-        'Berhasil Diimpor' => number_format($batch->imported_count, 0, ',', '.'),
+        'Total Sesi (Berhasil Diimpor)' => number_format($batch->imported_count, 0, ',', '.') . ' sesi',
+        'Total Lembar Cetak' => number_format($batch->effective_sheets, 0, ',', '.') . ' lembar (Base: ' . number_format((int) $batch->total_prints, 0, ',', '.') . ' · Extra: ' . number_format((int) $batch->total_extra_prints, 0, ',', '.') . ')',
         'Rekap Sesi Dibuat' => number_format($batch->session_report_count, 0, ',', '.'),
         'Dikecualikan (Incomplete)' => number_format($batch->excluded_incomplete_count, 0, ',', '.'),
         'Dikecualikan (Voucher)' => number_format($batch->excluded_voucher_count, 0, ',', '.'),
@@ -35,7 +36,9 @@
                     <th class="px-3 py-2">Timestamp</th>
                     <th class="px-3 py-2">Metode</th>
                     <th class="px-3 py-2 text-right">Nominal</th>
-                    <th class="px-3 py-2 text-center">Cetak</th>
+                    <th class="px-3 py-2 text-center">Print</th>
+                    <th class="px-3 py-2 text-center">Extra</th>
+                    <th class="px-3 py-2 text-center">Total Lembar</th>
                     <th class="px-3 py-2">Status</th>
                     <th class="px-3 py-2">Voucher</th>
                     <th class="px-3 py-2">Hasil</th>
@@ -49,7 +52,9 @@
                         <td class="px-3 py-2 whitespace-nowrap">{{ $row->transaction_at?->format('d M Y H:i') ?? '-' }}</td>
                         <td class="px-3 py-2">{{ $row->payment_method ?? '-' }}</td>
                         <td class="px-3 py-2 text-right whitespace-nowrap">{{ $row->formatted_amount }}</td>
-                        <td class="px-3 py-2 text-center">{{ $row->print_count ?? '-' }}{{ $row->extra_prints ? ' (+' . $row->extra_prints . ')' : '' }}</td>
+                        <td class="px-3 py-2 text-center">{{ $row->print_count ?? '-' }}</td>
+                        <td class="px-3 py-2 text-center">{{ $row->extra_prints ?? 0 }}</td>
+                        <td class="px-3 py-2 text-center font-semibold">{{ $row->effective_sheet_count ?? '-' }}</td>
                         <td class="px-3 py-2">{{ $row->source_status ?? '-' }}</td>
                         <td class="px-3 py-2 font-mono text-xs">{{ $row->voucher_label }}</td>
                         <td class="px-3 py-2">

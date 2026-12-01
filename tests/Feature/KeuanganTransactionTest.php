@@ -773,6 +773,74 @@ class KeuanganTransactionTest extends TestCase
         $this->assertSame('-', $transaction->recording_info_name);
     }
 
+    public function test_urutan_kolom_tabel_transaksi_keuangan_sesuai_spesifikasi(): void
+    {
+        $this->actingAs($this->managerFinance);
+
+        $party = FinancialParty::create([
+            'name' => 'Rani Pihak Kedua',
+            'type' => FinancialParty::TYPE_OTHER,
+            'is_active' => true,
+        ]);
+
+        $income = FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_INCOME,
+            'amount' => 750000,
+            'category_id' => $this->incomeCategory->id,
+            'account_id' => $this->expressAccount->id,
+            'payment_method_id' => $this->cash->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => Carbon::today()->toDateString(),
+            'description' => 'Pendapatan event uji urutan kolom',
+            'party_id' => $party->id,
+        ]);
+
+        $expense = FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 125000,
+            'category_id' => $this->expenseCategory->id,
+            'account_id' => $this->janusAccount->id,
+            'payment_method_id' => $this->cash->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => Carbon::today()->toDateString(),
+            'description' => 'Pembelian tinta uji urutan kolom',
+            'party_id' => $party->id,
+        ]);
+
+        $component = Livewire::test(ListFinancialTransactions::class)
+            ->assertSuccessful()
+            ->assertCanSeeTableRecords([$income, $expense])
+            ->assertSee('+ Rp 750.000')
+            ->assertSee('- Rp 125.000')
+            ->assertSee('Rani Pihak Kedua');
+
+        $columns = array_keys($component->instance()->getTable()->getColumns());
+
+        $this->assertSame([
+            'transaction_date',
+            'transaction_type',
+            'payment_status',
+            'account.name',
+            'parentCategory.name',
+            'category.name',
+            'description',
+            'amount',
+            'payment_method_label',
+            'source_type',
+            'recording_info_name',
+            'evidence_path',
+            'creator.nama_lengkap',
+        ], $columns);
+
+        // Search, sorting, and filter remain functional
+        $component->searchTable('Pendapatan event uji urutan kolom')
+            ->assertCanSeeTableRecords([$income])
+            ->assertCanNotSeeTableRecords([$expense])
+            ->searchTable('')
+            ->sortTable('amount', 'desc')
+            ->assertCanSeeTableRecords([$income, $expense], inOrder: true);
+    }
+
     protected function makeTransaction(
         int $amount,
         int $categoryId,

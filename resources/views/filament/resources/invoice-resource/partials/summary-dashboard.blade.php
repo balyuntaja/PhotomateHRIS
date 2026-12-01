@@ -20,7 +20,7 @@
         };
     };
 
-    $previewLimit = $upcomingPreviewLimit ?? 4;
+    $previewLimit = $upcomingPreviewLimit ?? 3;
     $isExpanded = $showAllUpcomingEvents ?? false;
     $totalUpcomingCount = $upcomingEvents->count();
     $hasMoreUpcomingEvents = $totalUpcomingCount > $previewLimit;
@@ -47,7 +47,7 @@
                     </span>
                 </div>
                 <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                    Agenda operasional {{ $upcomingWindowLabel }} (WIB)
+                    Agenda operasional {{ $upcomingWindowLabel }}
                 </p>
             </div>
         </div>

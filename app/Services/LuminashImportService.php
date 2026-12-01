@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\ApprovalLog;
+use App\Models\BoothSessionHpp;
 use App\Models\Cabang;
 use App\Models\FinancialAccount;
 use App\Models\FinancialCategory;
@@ -17,6 +18,7 @@ use App\Models\SessionTransaction;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 
@@ -51,7 +53,14 @@ class LuminashImportService
         'amount' => 'amount',
         'nominal' => 'amount',
         'printcount' => 'print_count',
+        'baseprints' => 'print_count',
+        'baseprint' => 'print_count',
         'extraprints' => 'extra_prints',
+        'extraprint' => 'extra_prints',
+        'totalprints' => 'total_prints',
+        'totalprint' => 'total_prints',
+        'jumlahcetak' => 'total_prints',
+        'totallembar' => 'total_prints',
         'status' => 'status',
         'framename' => 'frame_name',
         'frame' => 'frame_name',
@@ -149,6 +158,7 @@ class LuminashImportService
         $summary = [
             'total_rows' => count($rows),
             'imported' => 0,
+            'total_sessions' => 0,
             'excluded_incomplete' => 0,
             'excluded_unknown_status' => 0,
             'excluded_voucher' => 0,
@@ -158,6 +168,7 @@ class LuminashImportService
             'by_payment_method' => [],
             'total_prints' => 0,
             'total_extra_prints' => 0,
+            'total_sheets' => 0,
             'period_start' => null,
             'period_end' => null,
         ];
@@ -170,12 +181,19 @@ class LuminashImportService
                 'amount' => null,
                 'payment_method_id' => null,
                 'session_payment_method' => null,
+                'sheet_count' => null,
             ];
 
             $entry['transaction_at'] = $this->parseTimestamp($row['timestamp_raw'] ?? null);
             $entry['amount'] = $this->parseAmount($row['amount_raw'] ?? null);
             $entry['print_count'] = $this->parseInteger($row['print_count_raw'] ?? null);
             $entry['extra_prints'] = $this->parseInteger($row['extra_prints_raw'] ?? null);
+            $entry['total_prints'] = $this->parseInteger($row['total_prints_raw'] ?? null);
+            $entry['sheet_count'] = $this->resolveSheetCount(
+                $entry['print_count'],
+                $entry['extra_prints'],
+                $entry['total_prints']
+            );
 
             if ($entry['transaction_at'] !== null) {
                 $date = $entry['transaction_at']->toDateString();
@@ -258,6 +276,30 @@ class LuminashImportService
                 }
             }
 
+            if ($row['print_count_raw'] !== null && $entry['print_count'] === null) {
+                $errors[] = 'Print Count "' . $row['print_count_raw'] . '" tidak valid.';
+            } elseif ($entry['print_count'] !== null && $entry['print_count'] < 0) {
+                $errors[] = 'Print Count tidak boleh negatif.';
+            }
+
+            if ($row['extra_prints_raw'] !== null && $entry['extra_prints'] === null) {
+                $errors[] = 'Extra Prints "' . $row['extra_prints_raw'] . '" tidak valid.';
+            } elseif ($entry['extra_prints'] !== null && $entry['extra_prints'] < 0) {
+                $errors[] = 'Extra Prints tidak boleh negatif.';
+            }
+
+            if (($row['total_prints_raw'] ?? null) !== null && $entry['total_prints'] === null) {
+                $errors[] = 'Total Prints "' . $row['total_prints_raw'] . '" tidak valid.';
+            } elseif ($entry['total_prints'] !== null && $entry['total_prints'] < 0) {
+                $errors[] = 'Total Prints tidak boleh negatif.';
+            }
+
+            if ($entry['sheet_count'] === null) {
+                $errors[] = 'Data jumlah cetak (Print Count) tidak tersedia atau kosong pada CSV.';
+            } elseif ($entry['sheet_count'] < 1) {
+                $errors[] = 'Jumlah lembar cetak minimal harus 1 lembar.';
+            }
+
             if ($errors !== []) {
                 $entry['result'] = LuminashImportRow::RESULT_INVALID;
                 $entry['reason'] = implode(' ', $errors);
@@ -294,12 +336,15 @@ class LuminashImportService
 
             $entry['result'] = LuminashImportRow::RESULT_IMPORTED;
             $summary['imported']++;
+            $summary['total_sessions']++;
             $summary['total_amount'] += (int) $entry['amount'];
             $summary['total_prints'] += (int) ($entry['print_count'] ?? 0);
             $summary['total_extra_prints'] += (int) ($entry['extra_prints'] ?? 0);
+            $summary['total_sheets'] += (int) $entry['sheet_count'];
 
             $method = (string) $entry['session_payment_method'];
             $summary['by_payment_method'][$method]['count'] = ($summary['by_payment_method'][$method]['count'] ?? 0) + 1;
+            $summary['by_payment_method'][$method]['sheets'] = ($summary['by_payment_method'][$method]['sheets'] ?? 0) + (int) $entry['sheet_count'];
             $summary['by_payment_method'][$method]['amount'] = ($summary['by_payment_method'][$method]['amount'] ?? 0) + (int) $entry['amount'];
 
             $analyzed[] = $entry;
@@ -480,11 +525,16 @@ class LuminashImportService
                 foreach ($indexes as $index) {
                     $row = $analysis['rows'][$index];
                     $amount = (int) $row['amount'];
+                    $sheetCount = (int) ($row['sheet_count'] ?? 0);
+
+                    if ($sheetCount < 1) {
+                        throw new RuntimeException('Data jumlah cetak tidak tersedia atau tidak valid pada order ' . ($row['order_id'] ?? '-') . '.');
+                    }
 
                     SessionTransaction::create([
                         'session_report_id' => $report->id,
                         'payment_method' => $row['session_payment_method'],
-                        'session_count' => max(1, app(PricingService::class)->calculateSessionsFromPrice($amount)),
+                        'session_count' => $sheetCount,
                         'amount' => $amount,
                         'notes' => $this->buildSessionNote($row),
                     ]);
@@ -515,7 +565,19 @@ class LuminashImportService
             }
 
             // Fase 3: catat riwayat setiap baris (tautan ke transaksi keuangan & rekap sesi).
+            $importedPrints = 0;
+            $importedExtraPrints = 0;
+            $importedSheets = 0;
+
             foreach ($analysis['rows'] as $index => $row) {
+                $actualResult = $outcomes[$index]['result'];
+
+                if ($actualResult === LuminashImportRow::RESULT_IMPORTED) {
+                    $importedPrints += (int) ($row['print_count'] ?? 0);
+                    $importedExtraPrints += (int) ($row['extra_prints'] ?? 0);
+                    $importedSheets += (int) ($row['sheet_count'] ?? 0);
+                }
+
                 LuminashImportRow::create([
                     'batch_id' => $batch->id,
                     'order_id' => (string) $row['order_id'],
@@ -525,13 +587,14 @@ class LuminashImportService
                     'amount' => $row['amount'],
                     'print_count' => $row['print_count'],
                     'extra_prints' => $row['extra_prints'],
+                    'sheet_count' => $row['sheet_count'],
                     'source_status' => $row['status_raw'],
                     'frame_name' => $row['frame_name'],
                     'voucher_code' => $row['voucher_code'],
-                    'result' => $outcomes[$index]['result'],
+                    'result' => $actualResult,
                     'reason' => $outcomes[$index]['reason'],
                     'financial_transaction_id' => $outcomes[$index]['transaction_id'],
-                    'session_report_id' => $row['transaction_at'] !== null
+                    'session_report_id' => $row['transaction_at'] !== null && $actualResult === LuminashImportRow::RESULT_IMPORTED
                         ? ($reportIdsByDate[$row['transaction_at']->toDateString()] ?? null)
                         : null,
                     'raw_payload' => $row['raw_payload'],
@@ -556,6 +619,18 @@ class LuminashImportService
 
             app(LuminashRekapService::class)->consolidateDates(array_keys($importedDates), $user);
 
+            // Fase 5: sinkronkan rekap Golio ke Manajemen HPP menggunakan Total Lembar akurat.
+            if ($importedDates !== [] && Schema::hasTable('booth_session_hpp')) {
+                $dates = array_keys($importedDates);
+                sort($dates);
+
+                app(BoothHppService::class)->syncApprovedRecaps(
+                    BoothSessionHpp::BOOTH_GOLIO,
+                    Carbon::parse($dates[0]),
+                    Carbon::parse($dates[array_key_last($dates)]),
+                );
+            }
+
             $batch->update([
                 'imported_count' => $counts[LuminashImportRow::RESULT_IMPORTED],
                 'excluded_incomplete_count' => $counts[LuminashImportRow::RESULT_EXCLUDED_INCOMPLETE],
@@ -565,6 +640,9 @@ class LuminashImportService
                 'invalid_count' => $counts[LuminashImportRow::RESULT_INVALID],
                 'session_report_count' => count($reportIdsByDate),
                 'total_imported_amount' => $importedAmount,
+                'total_prints' => $importedPrints,
+                'total_extra_prints' => $importedExtraPrints,
+                'total_sheets' => $importedSheets,
             ]);
 
             return $batch->refresh();
@@ -573,11 +651,24 @@ class LuminashImportService
 
     private function buildSessionNote(array $row): string
     {
+        $sheetCount = $row['sheet_count'] ?? null;
+        $printCount = $row['print_count'] ?? null;
+        $extraPrints = (int) ($row['extra_prints'] ?? 0);
+
+        $printLabel = null;
+        if ($sheetCount !== null) {
+            $printLabel = $extraPrints > 0 && $printCount !== null
+                ? "{$sheetCount} lembar ({$printCount} cetak + {$extraPrints} extra)"
+                : "{$sheetCount} lembar";
+        } elseif ($printCount !== null) {
+            $printLabel = $printCount . ' cetak';
+        }
+
         $parts = array_filter([
             'Luminash',
             'Order ' . $row['order_id'],
             filled($row['frame_name']) ? 'Frame ' . $row['frame_name'] : null,
-            $row['print_count'] !== null ? $row['print_count'] . ' cetak' : null,
+            $printLabel,
         ]);
 
         return implode(' · ', $parts);
@@ -613,11 +704,22 @@ class LuminashImportService
 
     private function buildDescription(array $row): string
     {
+        $sheetCount = $row['sheet_count'] ?? null;
+        $printCount = $row['print_count'] ?? null;
+        $extraPrints = (int) ($row['extra_prints'] ?? 0);
+
+        $printSummary = null;
+        if ($printCount !== null) {
+            $printSummary = $printCount . ' cetak (+' . $extraPrints . ' tambahan)';
+        } elseif ($sheetCount !== null) {
+            $printSummary = $sheetCount . ' lembar';
+        }
+
         $parts = array_filter([
             'Luminash',
             $row['booth_name'],
             filled($row['frame_name']) ? 'Frame ' . $row['frame_name'] : null,
-            $row['print_count'] !== null ? $row['print_count'] . ' cetak (+' . ($row['extra_prints'] ?? 0) . ' tambahan)' : null,
+            $printSummary,
             'Order ' . $row['order_id'],
         ]);
 
@@ -829,9 +931,15 @@ class LuminashImportService
      */
     private function mapRow(array $data, array $mapping, int $line): array
     {
-        $value = fn (string $key): ?string => isset($mapping[$key])
-            ? (trim((string) ($data[$mapping[$key]] ?? '')) ?: null)
-            : null;
+        $value = function (string $key) use ($data, $mapping): ?string {
+            if (! isset($mapping[$key])) {
+                return null;
+            }
+
+            $trimmed = trim((string) ($data[$mapping[$key]] ?? ''));
+
+            return $trimmed === '' ? null : $trimmed;
+        };
 
         return [
             'line' => $line,
@@ -843,6 +951,7 @@ class LuminashImportService
             'amount_raw' => $value('amount'),
             'print_count_raw' => $value('print_count'),
             'extra_prints_raw' => $value('extra_prints'),
+            'total_prints_raw' => $value('total_prints'),
             'status_raw' => $value('status'),
             'frame_name' => $value('frame_name'),
             'voucher_code' => $value('voucher_code'),
@@ -854,6 +963,25 @@ class LuminashImportService
                 array_map(fn (int $index) => $data[$index] ?? null, array_values($mapping))
             ) ?: [],
         ];
+    }
+
+    /**
+     * Hitung Total Lembar per baris CSV dari field cetakan (tanpa menebak dari jumlah sesi/nominal):
+     * - Jika CSV menyediakan kolom Total Prints yang valid -> gunakan Total Prints.
+     * - Jika CSV menyediakan Print Count & Extra Prints (format standar Luminash) -> Print Count + Extra Prints.
+     * - Jika data cetak tidak tersedia -> null (tandai invalid / pemeriksaan manual).
+     */
+    public function resolveSheetCount(?int $printCount, ?int $extraPrints, ?int $totalPrints = null): ?int
+    {
+        if ($totalPrints !== null && $totalPrints >= 0) {
+            return $totalPrints;
+        }
+
+        if ($printCount !== null && $printCount >= 0) {
+            return $printCount + max(0, (int) ($extraPrints ?? 0));
+        }
+
+        return null;
     }
 
     /**

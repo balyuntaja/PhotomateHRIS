@@ -286,6 +286,7 @@ class CreateSessionReport extends CreateRecord implements HasTable
         $this->luminashFileState = 'imported';
         $this->luminashImportResult = [
             'imported_count' => $batch->imported_count,
+            'total_sheets' => $batch->effective_sheets,
             'session_report_count' => $batch->session_report_count,
             'total_imported_amount' => $batch->total_imported_amount,
         ];
@@ -293,7 +294,7 @@ class CreateSessionReport extends CreateRecord implements HasTable
         Notification::make()
             ->title('Impor selesai')
             ->body(
-                $batch->imported_count . ' transaksi keuangan dicatat dan ' . $batch->session_report_count
+                $batch->imported_count . ' sesi (' . $batch->effective_sheets . ' lembar) dan ' . $batch->session_report_count
                 . ' rekap sesi Golio dibuat dengan total ' . RupiahHelper::format($batch->total_imported_amount) . '.'
             )
             ->success()
@@ -341,7 +342,16 @@ class CreateSessionReport extends CreateRecord implements HasTable
                     ->alignEnd(),
 
                 Tables\Columns\TextColumn::make('imported_count')
-                    ->label('Berhasil')
+                    ->label('Total Sesi')
+                    ->formatStateUsing(fn ($state): string => number_format((int) $state, 0, ',', '.') . ' sesi')
+                    ->color('info')
+                    ->weight('semibold')
+                    ->alignEnd(),
+
+                Tables\Columns\TextColumn::make('total_sheets')
+                    ->label('Total Lembar')
+                    ->getStateUsing(fn (LuminashImportBatch $record): int => $record->effective_sheets)
+                    ->formatStateUsing(fn ($state): string => number_format((int) $state, 0, ',', '.') . ' lembar')
                     ->color('success')
                     ->weight('semibold')
                     ->alignEnd(),

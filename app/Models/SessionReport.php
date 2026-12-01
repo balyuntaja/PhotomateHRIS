@@ -35,6 +35,7 @@ use Illuminate\Support\Carbon;
  * @property int $grand_total_amount
  * @property int $bonus_amount
  * @property string|null $validation_status
+ * @property bool $needs_manual_sheet_verification
  * @property array|null $validation_issues
  * @property string|null $submitted_by
  * @property Carbon|null $submitted_at
@@ -89,6 +90,7 @@ class SessionReport extends Model
         'grand_total_amount',
         'bonus_amount',
         'validation_status',
+        'needs_manual_sheet_verification',
         'validation_issues',
         'submitted_by',
         'submitted_at',
@@ -115,6 +117,7 @@ class SessionReport extends Model
         'total_qris_transactions' => 'integer',
         'grand_total_amount' => 'integer',
         'bonus_amount' => 'integer',
+        'needs_manual_sheet_verification' => 'boolean',
         'validation_issues' => 'array',
     ];
 
@@ -730,6 +733,13 @@ class SessionReport extends Model
         return app(\App\Services\BranchBonusService::class)->isEligibleBranch($this->cabang);
     }
 
+    public function isGolio(): bool
+    {
+        $cabangName = strtolower(trim((string) $this->resolveCabangWithTrashed()?->nama_cabang));
+
+        return $cabangName !== '' && str_contains($cabangName, 'golio');
+    }
+
     /**
      * Cabang mode input manual (Wedding Photomate, Express Sewa, Express Self Run)
      * memakai total Jumlah Sesi + Jumlah Lembar, bukan detail sesi per transaksi.
@@ -737,6 +747,26 @@ class SessionReport extends Model
     public function usesManualSessionInput(): bool
     {
         return app(\App\Services\BranchInputModeService::class)->usesManualSessionInput($this->resolveCabangWithTrashed());
+    }
+
+    /**
+     * Hitung Total Sesi efektif (jumlah transaksi/sesi foto, bukan jumlah lembar cetak).
+     */
+    public function totalSessionCount(): int
+    {
+        if ($this->usesManualSessionInput()) {
+            return max(0, (int) ($this->wedding_total_sessions ?: $this->total_transactions ?: $this->total_sessions ?: 0));
+        }
+
+        if ((int) ($this->total_transactions ?? 0) > 0) {
+            return (int) $this->total_transactions;
+        }
+
+        if ($this->relationLoaded('transactions')) {
+            return max(0, $this->transactions->count());
+        }
+
+        return max(0, (int) $this->transactions()->count());
     }
 
     /**

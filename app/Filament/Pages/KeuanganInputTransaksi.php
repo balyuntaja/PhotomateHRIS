@@ -83,10 +83,21 @@ class KeuanganInputTransaksi extends Page implements HasForms
                                 ->orderBy('name')
                                 ->pluck('name', 'id')
                                 ->all())
+                            ->icons(fn (): array => FinancialAccount::query()
+                                ->active()
+                                ->pluck('id')
+                                ->mapWithKeys(fn ($id): array => [$id => 'heroicon-o-building-storefront'])
+                                ->all())
+                            ->colors(fn (): array => FinancialAccount::query()
+                                ->active()
+                                ->pluck('id')
+                                ->mapWithKeys(fn ($id): array => [$id => 'primary'])
+                                ->all())
                             ->inline()
                             ->required()
                             ->exists('financial_accounts', 'id')
                             ->columnSpanFull()
+                            ->extraAttributes(['class' => 'pm-segmented-toggle'])
                             ->validationMessages([
                                 'required' => 'Akun wajib dipilih.',
                                 'exists' => 'Akun tidak valid.',
@@ -123,6 +134,7 @@ class KeuanganInputTransaksi extends Page implements HasForms
                             ->required()
                             ->in(array_keys(FinancialTransaction::TYPE_LABELS))
                             ->live()
+                            ->extraAttributes(['class' => 'pm-segmented-toggle'])
                             ->afterStateUpdated(function (Set $set): void {
                                 $set('parent_category_id', null);
                                 $set('category_id', null);
@@ -170,7 +182,7 @@ class KeuanganInputTransaksi extends Page implements HasForms
                             ->options(FinancialTransaction::PAYMENT_STATUS_LABELS)
                             ->colors([
                                 FinancialTransaction::PAYMENT_STATUS_LUNAS => 'success',
-                                FinancialTransaction::PAYMENT_STATUS_UTANG => 'warning',
+                                FinancialTransaction::PAYMENT_STATUS_UTANG => 'orange',
                             ])
                             ->icons([
                                 FinancialTransaction::PAYMENT_STATUS_LUNAS => 'heroicon-o-check-circle',
@@ -181,6 +193,7 @@ class KeuanganInputTransaksi extends Page implements HasForms
                             ->required()
                             ->in(array_keys(FinancialTransaction::PAYMENT_STATUS_LABELS))
                             ->live()
+                            ->extraAttributes(['class' => 'pm-segmented-toggle'])
                             ->afterStateUpdated(function (Set $set, ?string $state): void {
                                 if ($state === FinancialTransaction::PAYMENT_STATUS_UTANG) {
                                     return;

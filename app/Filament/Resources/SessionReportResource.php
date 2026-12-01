@@ -578,7 +578,7 @@ class SessionReportResource extends Resource
 
                 Tables\Columns\TextColumn::make('total_transactions')
                     ->label('Total Sesi')
-                    ->formatStateUsing(fn ($state) => $state . ' sesi')
+                    ->formatStateUsing(fn ($state) => number_format((int) $state, 0, ',', '.') . ' sesi')
                     ->alignCenter()
                     ->badge()
                     ->color('info')
@@ -586,10 +586,11 @@ class SessionReportResource extends Resource
 
                 Tables\Columns\TextColumn::make('total_sessions')
                     ->label('Total Lembar')
-                    ->formatStateUsing(fn ($state) => $state . ' lembar')
+                    ->formatStateUsing(fn ($state) => number_format((int) $state, 0, ',', '.') . ' lembar')
                     ->alignCenter()
                     ->badge()
-                    ->color('gray')
+                    ->color(fn (SessionReport $record): string => $record->needs_manual_sheet_verification ? 'warning' : 'gray')
+                    ->description(fn (SessionReport $record): ?string => $record->needs_manual_sheet_verification ? 'Perlu verifikasi manual' : null)
                     ->sortable(),
 
                 Tables\Columns\TextColumn::make('total_cash_amount')

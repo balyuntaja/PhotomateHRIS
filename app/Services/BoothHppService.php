@@ -33,7 +33,8 @@ class BoothHppService
             ->with(['cabang', 'transactions']);
 
         if ($start && $end) {
-            $query->whereBetween('report_date', [$start->toDateString(), $end->toDateString()]);
+            $query->whereDate('report_date', '>=', $start->toDateString())
+                ->whereDate('report_date', '<=', $end->toDateString());
         }
 
         $reports = $query->get();

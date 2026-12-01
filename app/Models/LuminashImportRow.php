@@ -18,6 +18,7 @@ use Illuminate\Support\Carbon;
  * @property int|null $amount
  * @property int|null $print_count
  * @property int|null $extra_prints
+ * @property int|null $sheet_count
  * @property string|null $source_status
  * @property string|null $frame_name
  * @property string|null $voucher_code
@@ -72,6 +73,7 @@ class LuminashImportRow extends Model
         'amount',
         'print_count',
         'extra_prints',
+        'sheet_count',
         'source_status',
         'frame_name',
         'voucher_code',
@@ -87,6 +89,7 @@ class LuminashImportRow extends Model
         'amount' => 'integer',
         'print_count' => 'integer',
         'extra_prints' => 'integer',
+        'sheet_count' => 'integer',
         'raw_payload' => 'array',
     ];
 
@@ -123,5 +126,34 @@ class LuminashImportRow extends Model
     public function getVoucherLabelAttribute(): string
     {
         return filled($this->voucher_code) ? $this->voucher_code : '-';
+    }
+
+    /**
+     * Jumlah lembar cetak sebenarnya untuk baris transaksi ini (base print + extra prints, atau Total Prints CSV).
+     * Mengembalikan null jika data jumlah cetak tidak tersedia agar sistem tidak menebak.
+     */
+    public function getEffectiveSheetCountAttribute(): ?int
+    {
+        if ($this->sheet_count !== null) {
+            return max(0, (int) $this->sheet_count);
+        }
+
+        $payload = is_array($this->raw_payload) ? $this->raw_payload : [];
+
+        if (isset($payload['total_prints']) && is_numeric(trim((string) $payload['total_prints']))) {
+            return max(0, (int) trim((string) $payload['total_prints']));
+        }
+
+        if ($this->print_count !== null) {
+            $extra = $this->extra_prints;
+
+            if ($extra === null && isset($payload['extra_prints']) && is_numeric(trim((string) $payload['extra_prints']))) {
+                $extra = max(0, (int) trim((string) $payload['extra_prints']));
+            }
+
+            return max(0, (int) $this->print_count) + max(0, (int) ($extra ?? 0));
+        }
+
+        return null;
     }
 }

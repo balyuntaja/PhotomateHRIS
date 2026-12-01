@@ -126,6 +126,7 @@ class FinancialTransactionResource extends Resource
                         ->default(FinancialTransaction::TYPE_INCOME)
                         ->required()
                         ->live()
+                        ->extraAttributes(['class' => 'pm-segmented-toggle'])
                         ->afterStateUpdated(function (Set $set): void {
                             $set('parent_category_id', null);
                             $set('category_id', null);
@@ -437,10 +438,6 @@ class FinancialTransactionResource extends Resource
                     ->placeholder('Tanpa Akun')
                     ->toggleable(),
 
-                Tables\Columns\TextColumn::make('recording_info_name')
-                    ->label('Dibayarkan / Disubmit Oleh')
-                    ->toggleable(),
-
                 Tables\Columns\TextColumn::make('parentCategory.name')
                     ->label('Kategori Utama')
                     ->placeholder('Belum dipetakan')
@@ -462,6 +459,15 @@ class FinancialTransactionResource extends Resource
                     ->url(fn (FinancialTransaction $record): ?string => self::invoiceUrl($record))
                     ->openUrlInNewTab(),
 
+                Tables\Columns\TextColumn::make('amount')
+                    ->label('Nominal')
+                    ->formatStateUsing(fn (FinancialTransaction $record): string => $record->signed_formatted_amount)
+                    ->color(fn (FinancialTransaction $record): string => $record->is_income ? 'success' : 'danger')
+                    ->weight('semibold')
+                    ->alignEnd()
+                    ->sortable()
+                    ->searchable(),
+
                 Tables\Columns\TextColumn::make('payment_method_label')
                     ->label('Metode')
                     ->placeholder('-')
@@ -473,14 +479,9 @@ class FinancialTransactionResource extends Resource
                     ->formatStateUsing(self::sourceLabel(...))
                     ->color(self::sourceColor(...)),
 
-                Tables\Columns\TextColumn::make('amount')
-                    ->label('Nominal')
-                    ->formatStateUsing(fn (FinancialTransaction $record): string => $record->signed_formatted_amount)
-                    ->color(fn (FinancialTransaction $record): string => $record->is_income ? 'success' : 'danger')
-                    ->weight('semibold')
-                    ->alignEnd()
-                    ->sortable()
-                    ->searchable(),
+                Tables\Columns\TextColumn::make('recording_info_name')
+                    ->label('Dibayarkan / Disubmit Oleh')
+                    ->toggleable(),
 
                 Tables\Columns\IconColumn::make('evidence_path')
                     ->label('Bukti')

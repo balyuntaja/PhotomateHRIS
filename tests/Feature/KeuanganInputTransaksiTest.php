@@ -642,6 +642,134 @@ class KeuanganInputTransaksiTest extends TestCase
         $this->assertSame('September 2026', $transaction->period_label);
     }
 
+    public function test_halaman_input_transaksi_merender_segmented_toggle_buttons_dan_state_aktif_konsisten(): void
+    {
+        $this->actingAs($this->managerFinance);
+
+        $component = Livewire::test(KeuanganInputTransaksi::class);
+
+        $html = $component->html();
+
+        $this->assertStringContainsString('pm-segmented-toggle', $html);
+        $this->assertStringContainsString('type="radio"', $html);
+        $this->assertStringContainsString('fi-color-primary', $html);
+        $this->assertStringContainsString('fi-color-success', $html);
+        $this->assertStringContainsString('fi-color-danger', $html);
+        $this->assertStringContainsString('fi-color-orange', $html);
+
+        $component
+            ->assertSee('Photomate Express')
+            ->assertSee('Golio')
+            ->assertSee('Janus')
+            ->assertSee('Ekspansi')
+            ->assertSee('Pemasukan')
+            ->assertSee('Pengeluaran')
+            ->assertSee('Lunas')
+            ->assertSee('Utang');
+
+        // Default state matches initial selection on each group
+        $component
+            ->assertSet('data.account_id', null)
+            ->assertSet('data.transaction_type', FinancialTransaction::TYPE_INCOME)
+            ->assertSet('data.payment_status', FinancialTransaction::PAYMENT_STATUS_LUNAS);
+
+        // Selecting account & switching pilihan mengganti active state secara eksklusif (single selection)
+        $component
+            ->fillForm(['account_id' => $this->express->id])
+            ->assertSet('data.account_id', $this->express->id)
+            ->fillForm([
+                'account_id' => $this->golio->id,
+                'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+                'payment_status' => FinancialTransaction::PAYMENT_STATUS_UTANG,
+            ])
+            ->assertSet('data.account_id', $this->golio->id)
+            ->assertSet('data.transaction_type', FinancialTransaction::TYPE_EXPENSE)
+            ->assertSet('data.payment_status', FinancialTransaction::PAYMENT_STATUS_UTANG)
+            ->fillForm([
+                'period' => '2026-10',
+                'transaction_date' => '2026-10-12',
+                'parent_category_id' => $this->expenseParentCategory->id,
+                'category_id' => $this->expenseCategory->id,
+                'amount' => '250.000',
+                'party_id' => $this->pihak->id,
+                'due_date' => '2026-10-20',
+                'counterparty' => 'Vendor Test',
+            ])
+            ->call('simpan')
+            ->assertHasNoFormErrors()
+            ->assertSet('data.account_id', $this->golio->id)
+            ->assertSet('data.transaction_type', FinancialTransaction::TYPE_EXPENSE)
+            ->assertSet('data.payment_status', FinancialTransaction::PAYMENT_STATUS_LUNAS);
+
+        $saved = FinancialTransaction::firstOrFail();
+        $this->assertSame($this->golio->id, $saved->account_id);
+        $this->assertSame(FinancialTransaction::TYPE_EXPENSE, $saved->transaction_type);
+        $this->assertSame(FinancialTransaction::PAYMENT_STATUS_UTANG, $saved->payment_status);
+        $this->assertSame(250000, $saved->amount);
+    }
+
+    public function test_compiled_filament_theme_css_memiliki_rule_active_state_toggle_buttons(): void
+    {
+        $themeCssPath = public_path('css/filament/admin/theme.css');
+
+        $this->assertFileExists($themeCssPath);
+
+        $css = file_get_contents($themeCssPath);
+        $this->assertIsString($css);
+
+        $this->assertStringContainsString('.fi-btn-color-primary:not(.fi-btn-outlined):not(label)', $css);
+        $this->assertStringContainsString('.fi-fo-toggle-buttons label.fi-btn', $css);
+        $this->assertStringContainsString('.fi-fo-toggle-buttons input:checked + label.fi-btn::after', $css);
+        $this->assertStringContainsString('.fi-fo-toggle-buttons input:checked + label.fi-btn.fi-color-primary', $css);
+        $this->assertStringContainsString('.fi-fo-toggle-buttons input:checked + label.fi-btn.fi-color-success', $css);
+        $this->assertStringContainsString('.fi-fo-toggle-buttons input:checked + label.fi-btn.fi-color-danger', $css);
+        $this->assertStringContainsString('.fi-fo-toggle-buttons input:checked + label.fi-btn.fi-color-orange', $css);
+        $this->assertStringContainsString('.dark .fi-fo-toggle-buttons label.fi-btn', $css);
+    }
+
+    public function test_modal_edit_transaksi_menggunakan_segmented_toggle_buttons_sesuai_jenis_transaksi(): void
+    {
+        $this->actingAs($this->managerFinance);
+
+        $today = Carbon::today();
+
+        $transaction = FinancialTransaction::create([
+            'account_id' => $this->express->id,
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 175000,
+            'category_id' => $this->expenseCategory->id,
+            'payment_method_id' => $this->cash->id,
+            'party_id' => $this->pihak->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => $today->toDateString(),
+            'period_month' => $today->month,
+            'period_year' => $today->year,
+        ]);
+
+        $component = Livewire::test(ListFinancialTransactions::class)
+            ->mountTableAction('edit', $transaction)
+            ->assertTableActionMounted('edit')
+            ->assertTableActionDataSet([
+                'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            ]);
+
+        $modalHtml = $component->html();
+        $this->assertStringContainsString('pm-segmented-toggle', $modalHtml);
+        $this->assertStringContainsString('fi-color-success', $modalHtml);
+        $this->assertStringContainsString('fi-color-danger', $modalHtml);
+
+        $component
+            ->setTableActionData([
+                'transaction_type' => FinancialTransaction::TYPE_INCOME,
+                'parent_category_id' => $this->incomeParentCategory->id,
+                'category_id' => $this->incomeCategory->id,
+            ])
+            ->callMountedTableAction()
+            ->assertHasNoTableActionErrors();
+
+        $this->assertSame(FinancialTransaction::TYPE_INCOME, $transaction->fresh()->transaction_type);
+    }
+
     /**
      * @param  array<int, string>  $permissions
      */

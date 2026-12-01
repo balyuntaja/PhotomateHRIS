@@ -295,6 +295,72 @@ class SessionReportInventoryService
     }
 
     /**
+     * Sesuaikan selisih stok untuk rekap yang SUDAH memiliki riwayat potongan stok bertaut
+     * (`session_report_id`), tanpa membuat pengurangan baru bila cabang memakai stok manual (Golio).
+     */
+    public function adjustExistingLinkedReportDelta(
+        SessionReport $report,
+        ?Karyawan $actor = null,
+        ?string $reasonContext = null,
+    ): ?InventoryTransaction {
+        if (! $this->hasReferenceColumns() || ! $report->id) {
+            return null;
+        }
+
+        if ($this->isEligibleForAutoDeduction($report)) {
+            return $this->syncForReport($report, $actor, $reasonContext);
+        }
+
+        return DB::transaction(function () use ($report, $actor, $reasonContext): ?InventoryTransaction {
+            $lockedReport = SessionReport::query()
+                ->with(['cabang', 'approver'])
+                ->lockForUpdate()
+                ->find($report->id) ?? $report;
+
+            $existingTransactions = InventoryTransaction::query()
+                ->where('session_report_id', $lockedReport->id)
+                ->where('reference_type', self::REFERENCE_TYPE)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            if ($existingTransactions->isEmpty()) {
+                return null;
+            }
+
+            $netBuckets = $this->calculateNetDeductedBuckets($existingTransactions);
+            $activeBucket = collect($netBuckets)->first(fn (array $b): bool => $b['net_deducted'] > 0);
+
+            if (! $activeBucket) {
+                return null;
+            }
+
+            $targetSheets = $lockedReport->totalSheetCount();
+            $difference = $targetSheets - (int) $activeBucket['net_deducted'];
+
+            if ($difference === 0) {
+                return null;
+            }
+
+            $nextSequence = $existingTransactions->count() + 1;
+
+            return $this->recordAutomaticMovement(
+                report: $lockedReport,
+                itemId: (int) $activeBucket['item_id'],
+                canonicalCabangId: (string) $activeBucket['cabang_id'],
+                type: $difference > 0 ? InventoryTransaction::TYPE_OUT : InventoryTransaction::TYPE_IN,
+                quantity: abs($difference),
+                description: $difference > 0
+                    ? $this->buildDeltaOutDescription($lockedReport, $reasonContext)
+                    : $this->buildDeltaInDescription($lockedReport, $reasonContext),
+                sequence: $nextSequence,
+                actor: $actor,
+                allowInactiveItem: true,
+            );
+        });
+    }
+
+    /**
      * Lakukan pembalikan (reversal) penuh atas stok Kertas Foto yang pernah dikurangi
      * oleh Rekap Sesi ini tanpa menghapus histori transaksi sebelumnya.
      */
@@ -690,7 +756,7 @@ class SessionReportInventoryService
         return (string) preg_replace('/\s+/', ' ', strtolower(trim($value)));
     }
 
-    private function hasReferenceColumns(): bool
+    public function hasReferenceColumns(): bool
     {
         return Schema::hasTable('inventory_transactions')
             && Schema::hasColumn('inventory_transactions', 'session_report_id')

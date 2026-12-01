@@ -174,7 +174,8 @@ class RekapPerbulanService
     {
         $reports = SessionReport::query()
             ->where('status', SessionReport::STATUS_APPROVED)
-            ->whereBetween('report_date', [$start->toDateString(), $end->toDateString()])
+            ->whereDate('report_date', '>=', $start->toDateString())
+            ->whereDate('report_date', '<=', $end->toDateString())
             ->with(['cabang', 'transactions'])
             ->get();
 
@@ -647,7 +648,8 @@ class RekapPerbulanService
         $records = DB::table('booth_session_hpp')
             ->whereNull('deleted_at')
             ->where('booth_type', $boothType)
-            ->whereBetween('report_date', [$start->toDateString(), $end->toDateString()])
+            ->whereDate('report_date', '>=', $start->toDateString())
+            ->whereDate('report_date', '<=', $end->toDateString())
             ->get();
 
         if ($records->isEmpty()) {

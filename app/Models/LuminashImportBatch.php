@@ -23,7 +23,11 @@ use Illuminate\Support\Carbon;
  * @property int $excluded_unknown_status_count
  * @property int $duplicate_count
  * @property int $invalid_count
+ * @property int $session_report_count
  * @property int $total_imported_amount
+ * @property int $total_prints
+ * @property int $total_extra_prints
+ * @property int $total_sheets
  * @property Carbon|null $created_at
  */
 class LuminashImportBatch extends Model
@@ -48,6 +52,9 @@ class LuminashImportBatch extends Model
         'invalid_count',
         'session_report_count',
         'total_imported_amount',
+        'total_prints',
+        'total_extra_prints',
+        'total_sheets',
     ];
 
     protected $casts = [
@@ -62,6 +69,9 @@ class LuminashImportBatch extends Model
         'invalid_count' => 'integer',
         'session_report_count' => 'integer',
         'total_imported_amount' => 'integer',
+        'total_prints' => 'integer',
+        'total_extra_prints' => 'integer',
+        'total_sheets' => 'integer',
     ];
 
     public function cabang(): BelongsTo
@@ -98,5 +108,18 @@ class LuminashImportBatch extends Model
     public function getImportedAtLabelAttribute(): string
     {
         return $this->created_at?->translatedFormat('d M Y H:i') ?? '-';
+    }
+
+    public function getEffectiveSheetsAttribute(): int
+    {
+        if ((int) ($this->total_sheets ?? 0) > 0) {
+            return (int) $this->total_sheets;
+        }
+
+        $rows = $this->relationLoaded('rows')
+            ? $this->rows->where('result', LuminashImportRow::RESULT_IMPORTED)
+            : $this->rows()->where('result', LuminashImportRow::RESULT_IMPORTED)->get();
+
+        return (int) $rows->sum(fn (LuminashImportRow $row): int => $row->effective_sheet_count ?? 0);
     }
 }

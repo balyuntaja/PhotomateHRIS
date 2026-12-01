@@ -96,29 +96,43 @@ class PricingService
         $totalQrisTransactions = 0;
         $issues = [];
 
+        $usePreservedSheetCounts = $report->isGolio();
+
         foreach ($transactions as $idx => $trx) {
             $amount = (int) round((float) $trx->amount);
 
-            // Legacy fallback if amount was not set but session_count was
-            if ($amount <= 0 && (int) $trx->session_count > 0) {
-                $amount = $this->calculateSessionPrice((int) $trx->session_count, $report->report_date);
-                $trx->amount = $amount;
-            }
-
-            if ($amount <= 0) {
-                $issues[] = "Transaksi #" . ($idx + 1) . ": Nominal harga wajib diisi.";
-                $sessionCount = 0;
-            } else {
-                $sessionCount = $this->calculateSessionsFromPrice($amount);
-                if ($sessionCount < 1) {
-                    $issues[] = "Transaksi #" . ($idx + 1) . ": Nominal " . RupiahHelper::format($amount) . " tidak valid untuk sesi.";
+            if ($usePreservedSheetCounts) {
+                // Cabang Golio bersumber dari CSV Luminash: jumlah lembar per transaksi mengikuti
+                // data print CSV (base + extra prints) dan tidak boleh dihitung ulang dari harga.
+                $sessionCount = max(0, (int) $trx->session_count);
+                if ($amount <= 0) {
+                    $issues[] = "Transaksi #" . ($idx + 1) . ": Nominal harga wajib diisi.";
                 }
-            }
+                if ($sessionCount < 1) {
+                    $issues[] = "Transaksi #" . ($idx + 1) . ": Jumlah lembar cetak tidak valid.";
+                }
+            } else {
+                // Legacy fallback if amount was not set but session_count was
+                if ($amount <= 0 && (int) $trx->session_count > 0) {
+                    $amount = $this->calculateSessionPrice((int) $trx->session_count, $report->report_date);
+                    $trx->amount = $amount;
+                }
 
-            // Always synchronize session_count from amount mapping
-            if ($trx->session_count !== $sessionCount) {
-                $trx->session_count = $sessionCount;
-                $trx->saveQuietly();
+                if ($amount <= 0) {
+                    $issues[] = "Transaksi #" . ($idx + 1) . ": Nominal harga wajib diisi.";
+                    $sessionCount = 0;
+                } else {
+                    $sessionCount = $this->calculateSessionsFromPrice($amount);
+                    if ($sessionCount < 1) {
+                        $issues[] = "Transaksi #" . ($idx + 1) . ": Nominal " . RupiahHelper::format($amount) . " tidak valid untuk sesi.";
+                    }
+                }
+
+                // Always synchronize session_count from amount mapping
+                if ($trx->session_count !== $sessionCount) {
+                    $trx->session_count = $sessionCount;
+                    $trx->saveQuietly();
+                }
             }
 
             $totalSessions += $sessionCount;

@@ -82,6 +82,18 @@
     </div>
     @endif
 
+    @if($report->needs_manual_sheet_verification)
+    <div class="p-3.5 bg-amber-50 dark:bg-amber-950/40 border-l-4 border-amber-500 rounded-r-lg">
+        <h4 class="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5 text-xs">
+            <svg class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd"></path></svg>
+            Pemeriksaan Manual Jumlah Lembar Diperlukan
+        </h4>
+        <p class="text-amber-700 dark:text-amber-200 mt-1 text-xs font-medium">
+            Data sumber cetak CSV Luminash tidak lengkap atau belum terverifikasi otomatis. Pastikan Total Sesi dan Total Lembar telah diperiksa secara manual sebelum penyesuaian HPP/stok.
+        </p>
+    </div>
+    @endif
+
     @if($report->status === 'REVISION' && $report->revision_note)
     <div class="p-3.5 bg-rose-50 dark:bg-rose-950/40 border-l-4 border-rose-500 rounded-r-lg">
         <h4 class="font-bold text-rose-800 dark:text-rose-300 flex items-center gap-1.5 text-xs">
@@ -112,6 +124,11 @@
     <div>
         <h3 class="text-xs uppercase tracking-wider font-bold text-gray-500 dark:text-gray-400 mb-2">Ringkasan Sesi & Pendapatan</h3>
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+            <div class="p-3 bg-sky-50 dark:bg-sky-950/40 rounded-xl border border-sky-200 dark:border-sky-800/60">
+                <span class="text-xs text-sky-700 dark:text-sky-300 font-medium block">Total Sesi</span>
+                <div class="text-base sm:text-lg font-bold text-sky-700 dark:text-sky-300">{{ number_format($report->total_transactions) }} <span class="text-xs font-normal">Sesi</span></div>
+                <span class="text-[11px] text-sky-600/80 dark:text-sky-400/80">Jumlah transaksi sesi</span>
+            </div>
             <div class="p-3 bg-gray-50 dark:bg-gray-800/80 rounded-xl border border-gray-200 dark:border-gray-700">
                 <span class="text-xs text-gray-500 block">Total Lembar</span>
                 <div class="text-base sm:text-lg font-bold text-gray-900 dark:text-gray-100">{{ number_format($report->total_sessions) }} <span class="text-xs font-normal text-gray-500">Lembar</span></div>
@@ -288,7 +305,7 @@
                     <tr>
                         <th class="px-3 py-2.5 w-12 text-center">No</th>
                         <th class="px-3 py-2.5">Metode</th>
-                        <th class="px-3 py-2.5 text-center">Jumlah Sesi</th>
+                        <th class="px-3 py-2.5 text-center">{{ $report->isGolio() ? 'Jumlah Lembar' : 'Jumlah Sesi' }}</th>
                         <th class="px-3 py-2.5 text-right">Nominal</th>
                         <th class="px-3 py-2.5">Catatan</th>
                     </tr>
@@ -304,7 +321,7 @@
                                 <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300">Tunai</span>
                             @endif
                         </td>
-                        <td class="px-3 py-2 text-center font-semibold text-gray-900 dark:text-gray-100">{{ $trx->session_count }}</td>
+                        <td class="px-3 py-2 text-center font-semibold text-gray-900 dark:text-gray-100">{{ $trx->session_count }}{{ $report->isGolio() ? ' lbr' : '' }}</td>
                         <td class="px-3 py-2 text-right font-mono font-medium text-gray-900 dark:text-gray-100">
                             {{ \App\Utils\RupiahHelper::format($trx->amount) }}
                         </td>
@@ -319,7 +336,13 @@
                 <tfoot class="bg-gray-50 dark:bg-gray-800 font-bold border-t border-gray-200 dark:border-gray-700">
                     <tr>
                         <td colspan="2" class="px-3 py-2.5 text-right">Total:</td>
-                        <td class="px-3 py-2.5 text-center text-gray-900 dark:text-gray-100">{{ $report->total_sessions }} Lembar</td>
+                        <td class="px-3 py-2.5 text-center text-gray-900 dark:text-gray-100">
+                            @if($report->isGolio())
+                                {{ number_format($report->total_transactions) }} Sesi · {{ number_format($report->total_sessions) }} Lembar
+                            @else
+                                {{ $report->total_sessions }} Lembar
+                            @endif
+                        </td>
                         <td class="px-3 py-2.5 text-right font-mono text-primary-600 dark:text-primary-400">
                             {{ \App\Utils\RupiahHelper::format($report->grand_total_amount) }}
                         </td>
