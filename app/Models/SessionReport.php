@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
 
 /**
@@ -215,6 +216,11 @@ class SessionReport extends Model
 
             app(\App\Services\SessionReportInventoryService::class)
                 ->reverseForReport($model, $user, 'Rekap sesi dihapus');
+
+            if (\Illuminate\Support\Facades\Schema::hasTable('session_report_compensation_payments')) {
+                app(\App\Services\SessionCompensationFinancialService::class)
+                    ->reverseForReport($model, $user instanceof Karyawan ? $user : null);
+            }
         });
     }
 
@@ -365,6 +371,25 @@ class SessionReport extends Model
     public function event(): BelongsTo
     {
         return $this->belongsTo(Event::class, 'event_id');
+    }
+
+    public function compensation(): HasOne
+    {
+        return $this->hasOne(SessionReportCompensation::class, 'session_report_id');
+    }
+
+    public function compensationPayments(): HasMany
+    {
+        return $this->hasMany(SessionReportCompensationPayment::class, 'session_report_id')
+            ->orderByDesc('payment_date')
+            ->orderByDesc('id');
+    }
+
+    public function compensationAuditLogs(): HasMany
+    {
+        return $this->hasMany(SessionReportCompensationAuditLog::class, 'session_report_id')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id');
     }
 
     public function isApproved(): bool
@@ -642,6 +667,38 @@ class SessionReport extends Model
         $cabang = $this->resolveCabangWithTrashed();
 
         return static::isExpressEventCabangName($cabang?->nama_cabang);
+    }
+
+    /**
+     * Cek apakah nama cabang termasuk khusus cabang Express Sharing Profit.
+     */
+    public static function isExpressSharingProfitCabangName(?string $branchName): bool
+    {
+        $normalized = InventoryBranches::normalizeName($branchName);
+
+        if (
+            $normalized === ''
+            || str_contains($normalized, 'janus')
+            || str_contains($normalized, 'golio')
+            || str_contains($normalized, 'self run')
+            || str_contains($normalized, 'selfrun')
+            || str_contains($normalized, 'sewa')
+            || str_contains($normalized, 'wedding')
+        ) {
+            return false;
+        }
+
+        return str_contains($normalized, 'sharing profit');
+    }
+
+    /**
+     * Fitur Ganti Rugi hanya tersedia untuk rekap sesi cabang Express Sharing Profit.
+     */
+    public function isExpressSharingProfit(): bool
+    {
+        $cabang = $this->resolveCabangWithTrashed();
+
+        return static::isExpressSharingProfitCabangName($cabang?->nama_cabang);
     }
 
     public function getStatusLabelAttribute(): string

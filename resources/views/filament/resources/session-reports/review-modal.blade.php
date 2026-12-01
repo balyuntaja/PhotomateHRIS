@@ -331,6 +331,10 @@
     </div>
     @endif
 
+    @if($report->isExpressSharingProfit())
+        @livewire('session-report-compensation-panel', ['reportId' => $report->id], key('session-report-compensation-' . $report->id))
+    @endif
+
     <!-- Evidence / Bukti Pendukung -->
     @php $evidenceItems = $report->evidence_items; @endphp
     @if(!empty($evidenceItems))

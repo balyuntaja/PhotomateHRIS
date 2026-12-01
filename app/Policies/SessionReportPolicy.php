@@ -76,6 +76,75 @@ class SessionReportPolicy
         return false;
     }
 
+    protected function isAdminOrSuperAdmin(Karyawan $user): bool
+    {
+        if ($user->isSuperAdmin()) {
+            return true;
+        }
+
+        if ($user->hasRole(['superadmin', 'Superadmin'])) {
+            return true;
+        }
+
+        return in_array(
+            strtolower(trim((string) $user->role?->name)),
+            ['admin', 'super admin', 'super_admin', 'superadmin'],
+            true
+        );
+    }
+
+    /**
+     * Lihat informasi ganti rugi dalam mode read-only (khusus Express Sharing Profit).
+     */
+    public function viewCompensation(Karyawan $user, SessionReport $report): bool
+    {
+        if (! $report->isExpressSharingProfit()) {
+            return false;
+        }
+
+        if ($this->isAdminOrSuperAdmin($user) || $user->can('view_session_compensation')) {
+            return true;
+        }
+
+        return $this->view($user, $report);
+    }
+
+    /**
+     * Atur/ubah kesepakatan ganti rugi, target minimum, dan nominal ganti rugi (hanya Admin/Superadmin).
+     */
+    public function manageCompensation(Karyawan $user, SessionReport $report): bool
+    {
+        if (! $report->isExpressSharingProfit()) {
+            return false;
+        }
+
+        return $this->isAdminOrSuperAdmin($user) || $user->can('manage_session_compensation');
+    }
+
+    /**
+     * Catat pembayaran ganti rugi baru (hanya Admin/Superadmin).
+     */
+    public function recordCompensationPayment(Karyawan $user, SessionReport $report): bool
+    {
+        if (! $report->isExpressSharingProfit()) {
+            return false;
+        }
+
+        return $this->isAdminOrSuperAdmin($user) || $user->can('record_session_compensation_payment');
+    }
+
+    /**
+     * Koreksi data pembayaran ganti rugi (hanya Admin/Superadmin).
+     */
+    public function correctCompensationPayment(Karyawan $user, SessionReport $report): bool
+    {
+        if (! $report->isExpressSharingProfit()) {
+            return false;
+        }
+
+        return $this->isAdminOrSuperAdmin($user) || $user->can('correct_session_compensation_payment');
+    }
+
     /**
      * Hanya Super Admin yang diizinkan melengkapi atau mengedit detail event
      * (Nama Event & Tanggal Event) pada rekap sesi cabang Express (termasuk status APPROVED).

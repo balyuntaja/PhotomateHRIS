@@ -167,6 +167,19 @@ class EditSessionReport extends EditRecord
                 'Perubahan pada draft rekap sesi disimpan.'
             );
         }
+
+        $this->dispatch('session-report-updated');
+    }
+
+    public function getFooter(): ?\Illuminate\Contracts\View\View
+    {
+        if (! $this->record instanceof SessionReport || ! $this->record->isExpressSharingProfit()) {
+            return null;
+        }
+
+        return view('filament.resources.session-reports.pages.edit-session-report-footer', [
+            'record' => $this->record,
+        ]);
     }
 
     protected function getHeaderActions(): array

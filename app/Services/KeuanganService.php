@@ -494,13 +494,14 @@ class KeuanganService
             ->leftJoin('cabang', 'cabang.cabang_id', '=', 'financial_transactions.cabang_id')
             ->selectRaw("
                 CASE 
+                    WHEN financial_transactions.source_type = ? THEN ?
                     WHEN LOWER(financial_accounts.name) LIKE '%express%' OR LOWER(cabang.nama_cabang) LIKE '%express%' THEN 'Express'
                     WHEN LOWER(financial_accounts.name) LIKE '%janus%' OR LOWER(cabang.nama_cabang) LIKE '%janus%' THEN 'Janus'
                     WHEN LOWER(financial_accounts.name) LIKE '%golio%' OR LOWER(cabang.nama_cabang) LIKE '%golio%' THEN 'Golio'
                     ELSE COALESCE(financial_accounts.name, cabang.nama_cabang, 'Lain-lain')
                 END as branch_group,
                 SUM(financial_transactions.amount) as total
-            ")
+            ", [SessionCompensationFinancialService::SOURCE, SessionCompensationFinancialService::CATEGORY_NAME])
             ->groupBy('branch_group')
             ->get();
 

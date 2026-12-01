@@ -16,6 +16,7 @@ use App\Services\InvoiceFinancialService;
 use App\Services\KeuanganService;
 use App\Services\LuminashImportService;
 use App\Services\LuminashRekapService;
+use App\Services\SessionCompensationFinancialService;
 use App\Utils\RupiahHelper;
 use Closure;
 use Filament\Forms;
@@ -73,6 +74,7 @@ class FinancialTransactionResource extends Resource
         return match ($state) {
             LuminashImportService::SOURCE => LuminashImportService::SOURCE_LABEL,
             InvoiceFinancialService::SOURCE => 'Invoice',
+            SessionCompensationFinancialService::SOURCE => 'Ganti Rugi',
             default => 'Manual',
         };
     }
@@ -82,6 +84,7 @@ class FinancialTransactionResource extends Resource
         return match ($state) {
             LuminashImportService::SOURCE => 'info',
             InvoiceFinancialService::SOURCE => 'primary',
+            SessionCompensationFinancialService::SOURCE => 'warning',
             default => 'gray',
         };
     }
@@ -594,7 +597,8 @@ class FinancialTransactionResource extends Resource
 
                 Tables\Actions\EditAction::make()
                     ->label('Edit')
-                    ->hidden(fn (FinancialTransaction $record): bool => app(ExpressRekapService::class)->isRekap($record))
+                    ->hidden(fn (FinancialTransaction $record): bool => app(ExpressRekapService::class)->isRekap($record)
+                        || $record->source_type === SessionCompensationFinancialService::SOURCE)
                     ->modalHeading('Edit Transaksi')
                     ->modalSubmitActionLabel('Simpan Perubahan')
                     ->mutateRecordDataUsing(function (array $data, FinancialTransaction $record): array {
@@ -649,6 +653,7 @@ class FinancialTransactionResource extends Resource
 
                 Tables\Actions\DeleteAction::make()
                     ->label('Hapus')
+                    ->hidden(fn (FinancialTransaction $record): bool => $record->source_type === SessionCompensationFinancialService::SOURCE)
                     ->modalHeading('Hapus transaksi ini?')
                     ->modalDescription('Transaksi yang dihapus tidak akan muncul dalam laporan.')
                     ->modalSubmitActionLabel('Hapus')

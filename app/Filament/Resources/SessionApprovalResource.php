@@ -100,13 +100,13 @@ class SessionApprovalResource extends Resource
 
                 Tables\Columns\TextColumn::make('total_qris_amount')
                     ->label('Total QRIS')
-                    ->formatStateUsing(fn ($state, SessionReport $record) => $record->usesManualSessionInput() ? '-' : RupiahHelper::format($state))
+                    ->formatStateUsing(fn ($state, ?SessionReport $record) => $record?->usesManualSessionInput() ? '-' : RupiahHelper::format($state))
                     ->alignEnd()
                     ->sortable(),
 
                 Tables\Columns\TextColumn::make('total_cash_amount')
                     ->label('Total Tunai')
-                    ->formatStateUsing(fn ($state, SessionReport $record) => $record->usesManualSessionInput() ? '-' : RupiahHelper::format($state))
+                    ->formatStateUsing(fn ($state, ?SessionReport $record) => $record?->usesManualSessionInput() ? '-' : RupiahHelper::format($state))
                     ->alignEnd()
                     ->sortable(),
 
@@ -118,15 +118,15 @@ class SessionApprovalResource extends Resource
 
                 Tables\Columns\TextColumn::make('grand_total_amount')
                     ->label('Grand Total')
-                    ->formatStateUsing(fn ($state, SessionReport $record) => $record->usesManualSessionInput() ? '-' : RupiahHelper::format($state))
+                    ->formatStateUsing(fn ($state, ?SessionReport $record) => $record?->usesManualSessionInput() ? '-' : RupiahHelper::format($state))
                     ->weight('bold')
                     ->alignEnd()
                     ->sortable(),
 
                 Tables\Columns\TextColumn::make('bonus_amount')
                     ->label('Bonus Crew')
-                    ->getStateUsing(function (SessionReport $record): string {
-                        if (!$record->isNewspaperJanus()) {
+                    ->getStateUsing(function (?SessionReport $record): string {
+                        if (!$record || !$record->isNewspaperJanus()) {
                             return '-';
                         }
                         $bonus = (int) $record->bonus_amount;
@@ -138,8 +138,8 @@ class SessionApprovalResource extends Resource
                         return RupiahHelper::format(0) . ' (Target 30 sesi)';
                     })
                     ->badge()
-                    ->color(function (string $state, SessionReport $record): string {
-                        if ($state === '-') {
+                    ->color(function (string $state, ?SessionReport $record): string {
+                        if ($state === '-' || !$record) {
                             return 'gray';
                         }
                         return (int) $record->bonus_amount >= BranchBonusService::TOTAL_BONUS_AMOUNT ? 'success' : 'warning';
@@ -166,9 +166,9 @@ class SessionApprovalResource extends Resource
                     ->label('Review')
                     ->icon('heroicon-o-clipboard-document-check')
                     ->color('primary')
-                    ->modalHeading(fn (SessionReport $record) => 'Review Rekap Sesi #' . $record->report_number)
+                    ->modalHeading(fn (?SessionReport $record) => $record ? 'Review Rekap Sesi #' . $record->report_number : 'Review')
                     ->modalWidth('4xl')
-                    ->modalContent(fn (SessionReport $record) => view('filament.resources.session-reports.review-modal', ['record' => $record]))
+                    ->modalContent(fn (?SessionReport $record) => $record ? view('filament.resources.session-reports.review-modal', ['record' => $record]) : null)
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Tutup'),
 
@@ -177,10 +177,10 @@ class SessionApprovalResource extends Resource
                     ->label('Approve')
                     ->icon('heroicon-o-check-circle')
                     ->color('success')
-                    ->visible(fn (SessionReport $record): bool => app(SessionWorkflowService::class)->canApprove(Auth::user(), $record))
+                    ->visible(fn (?SessionReport $record): bool => $record ? app(SessionWorkflowService::class)->canApprove(Auth::user(), $record) : false)
                     ->requiresConfirmation()
                     ->modalHeading('Approve Session Report?')
-                    ->modalDescription(fn (SessionReport $record) => "Apakah Anda yakin ingin approve rekap sesi #{$record->report_number} untuk tanggal {$record->report_date->format('d M Y')}? Setelah disetujui, data akan terkunci (immutable).")
+                    ->modalDescription(fn (?SessionReport $record) => $record ? "Apakah Anda yakin ingin approve rekap sesi #{$record->report_number} untuk tanggal {$record->report_date->format('d M Y')}? Setelah disetujui, data akan terkunci (immutable)." : '')
                     ->modalSubmitActionLabel('Ya, Approve')
                     ->action(function (SessionReport $record): void {
                         try {
@@ -203,7 +203,7 @@ class SessionApprovalResource extends Resource
                     ->label('Request Revision')
                     ->icon('heroicon-o-arrow-path')
                     ->color('danger')
-                    ->visible(fn (SessionReport $record): bool => app(SessionWorkflowService::class)->canApprove(Auth::user(), $record))
+                    ->visible(fn (?SessionReport $record): bool => $record ? app(SessionWorkflowService::class)->canApprove(Auth::user(), $record) : false)
                     ->modalHeading('Request Revision')
                     ->modalDescription('Masukkan alasan revisi yang jelas untuk Crew.')
                     ->modalSubmitActionLabel('Kirim Permintaan Revisi')
