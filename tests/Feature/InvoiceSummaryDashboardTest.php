@@ -437,12 +437,16 @@ class InvoiceSummaryDashboardTest extends TestCase
         $this->assertSame(['month_label' => 'Okt–Nov', 'day_label' => '30–2', 'is_multi_day' => true], $crossMonth);
     }
 
-    public function test_agenda_timeline_menampilkan_hierarki_informasi_dan_tombol_lihat_semua(): void
+    public function test_agenda_grid_card_menampilkan_hierarki_informasi_limit_enam_dan_tombol_lihat_semua(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-10-05 09:00:00', 'Asia/Jakarta'));
 
-        for ($i = 1; $i <= 6; $i++) {
+        $statuses = ['Belum Dibayar', 'Sebagian Dibayar', 'Lunas', 'Draft'];
+
+        for ($i = 1; $i <= 8; $i++) {
             $day = str_pad((string) (9 + $i), 2, '0', STR_PAD_LEFT);
+            $status = $statuses[($i - 1) % count($statuses)];
+
             $this->makeInvoice([
                 'invoice_number' => "INV-AGENDA-00{$i}",
                 'event_name' => "Agenda Event Ke-{$i}",
@@ -450,7 +454,8 @@ class InvoiceSummaryDashboardTest extends TestCase
                 'event_date' => "2026-10-{$day}",
                 'event_end_date' => "2026-10-{$day}",
                 'total' => 2500000 + ($i * 100000),
-                'status' => $i % 2 === 0 ? 'Lunas' : 'Belum Dibayar',
+                'down_payment' => $status === 'Sebagian Dibayar' ? 1000000 : 0,
+                'status' => $status,
             ]);
         }
 
@@ -458,34 +463,72 @@ class InvoiceSummaryDashboardTest extends TestCase
 
         $component = Livewire::test(ListInvoices::class)
             ->assertSee('Event 30 Hari ke Depan')
-            ->assertSee('6 Event')
+            ->assertSee('8 Event')
+            ->assertSeeHtml('data-testid="upcoming-events-grid"')
+            ->assertSeeHtml('grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3')
             ->assertSeeInOrder([
-                'Okt',
-                '10',
+                '10 Oktober 2026',
+                '5 hari lagi',
                 'Agenda Event Ke-1',
                 'Klien Agenda 1',
                 'INV-AGENDA-001',
                 'Belum Dibayar',
-                '5 hari lagi',
                 'Rp 2.600.000',
             ])
+            ->assertSee('Sebagian Dibayar')
+            ->assertSee('Lunas')
+            ->assertSee('Draft')
+            ->assertSeeHtml('bg-orange-50 text-orange-700')
+            ->assertSeeHtml('bg-blue-50 text-blue-700')
+            ->assertSeeHtml('bg-emerald-50 text-emerald-700')
+            ->assertSeeHtml('bg-gray-100 text-gray-600')
             ->assertSeeHtml('data-upcoming-event="INV-AGENDA-001"')
-            ->assertSeeHtml('data-upcoming-event="INV-AGENDA-004"')
-            ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-005"')
-            ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-006"')
-            ->assertSee('Lihat Semua (6 Event)');
+            ->assertSeeHtml('data-upcoming-event="INV-AGENDA-006"')
+            ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-007"')
+            ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-008"')
+            ->assertSee('Lihat Semua Event (8)');
 
-        // Klik Lihat Semua -> menampilkan seluruh 6 event tanpa duplikasi
+        $firstInvoiceId = Invoice::where('invoice_number', 'INV-AGENDA-001')->value('id');
+        $component->assertSeeHtml('href="' . InvoiceResource::getUrl('edit', ['record' => $firstInvoiceId]) . '"');
+
+        // Klik Lihat Semua Event -> menampilkan seluruh 8 event tanpa duplikasi
         $component->call('toggleUpcomingEvents')
             ->assertSet('showAllUpcomingEvents', true)
-            ->assertSeeHtml('data-upcoming-event="INV-AGENDA-005"')
-            ->assertSeeHtml('data-upcoming-event="INV-AGENDA-006"')
-            ->assertSee('Tampilkan Lebih Sedikit');
+            ->assertSeeHtml('data-upcoming-event="INV-AGENDA-007"')
+            ->assertSeeHtml('data-upcoming-event="INV-AGENDA-008"')
+            ->assertSee('Sembunyikan Daftar Event');
 
-        // Klik kembali untuk meringkas tampilan
+        // Klik kembali untuk meringkas tampilan menjadi 6 card
         $component->call('toggleUpcomingEvents')
             ->assertSet('showAllUpcomingEvents', false)
-            ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-006"');
+            ->assertSeeHtml('data-upcoming-event="INV-AGENDA-006"')
+            ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-007"')
+            ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-008"');
+    }
+
+    public function test_tombol_lihat_semua_tidak_tampil_jika_event_maksimal_enam(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-10-05 09:00:00', 'Asia/Jakarta'));
+
+        for ($i = 1; $i <= 6; $i++) {
+            $day = str_pad((string) (9 + $i), 2, '0', STR_PAD_LEFT);
+            $this->makeInvoice([
+                'invoice_number' => "INV-SIX-00{$i}",
+                'event_name' => "Event Enam Ke-{$i}",
+                'event_date' => "2026-10-{$day}",
+                'event_end_date' => "2026-10-{$day}",
+                'status' => 'Belum Dibayar',
+            ]);
+        }
+
+        $this->actingAs($this->makeSuperAdmin());
+
+        Livewire::test(ListInvoices::class)
+            ->assertSee('6 Event')
+            ->assertSeeHtml('data-upcoming-event="INV-SIX-001"')
+            ->assertSeeHtml('data-upcoming-event="INV-SIX-006"')
+            ->assertDontSeeHtml('data-testid="toggle-upcoming-events"')
+            ->assertDontSee('Lihat Semua Event');
     }
 
     protected function makeSuperAdmin(): Karyawan

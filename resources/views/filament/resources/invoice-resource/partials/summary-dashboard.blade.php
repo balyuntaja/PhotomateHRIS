@@ -15,12 +15,13 @@
             'Belum Dibayar' => 'bg-orange-50 text-orange-700 ring-1 ring-inset ring-orange-600/20 dark:bg-orange-500/15 dark:text-orange-300 dark:ring-orange-400/25',
             'Sebagian Dibayar' => 'bg-blue-50 text-blue-700 ring-1 ring-inset ring-blue-600/20 dark:bg-blue-500/15 dark:text-blue-300 dark:ring-blue-400/25',
             'Lunas' => 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-400/25',
+            'Draft' => 'bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-500/15 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-600/30',
             'Dibatalkan' => 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-400/25',
             default => 'bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-500/15 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-600/30',
         };
     };
 
-    $previewLimit = $upcomingPreviewLimit ?? 3;
+    $previewLimit = $upcomingPreviewLimit ?? 6;
     $isExpanded = $showAllUpcomingEvents ?? false;
     $totalUpcomingCount = $upcomingEvents->count();
     $hasMoreUpcomingEvents = $totalUpcomingCount > $previewLimit;
@@ -30,30 +31,36 @@
 @endphp
 
 <div class="space-y-5" data-testid="invoice-summary-dashboard">
-    {{-- A. Section: Event 30 Hari ke Depan (Upcoming Events Timeline / Agenda List) --}}
+    {{-- A. Section: Event 30 Hari ke Depan (Grid Card Dashboard) --}}
     <section
         aria-labelledby="upcoming-events-heading"
         class="rounded-2xl border border-gray-200/80 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900"
     >
         {{-- Header Section --}}
-        <div class="flex flex-wrap items-center justify-between gap-3 px-5 pt-5 pb-3 sm:px-6">
-            <div>
-                <div class="flex flex-wrap items-center gap-2.5">
-                    <h2 id="upcoming-events-heading" class="text-base font-semibold tracking-tight text-gray-900 dark:text-white">
-                        Event 30 Hari ke Depan
-                    </h2>
-                    <span class="inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">
-                        {{ $totalUpcomingCount }} Event
-                    </span>
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 sm:px-6 dark:border-gray-800">
+            <div class="flex items-start gap-3 sm:items-center">
+                <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 ring-1 ring-inset ring-primary-200/70 dark:bg-primary-500/15 dark:text-primary-300 dark:ring-primary-500/30">
+                    <x-filament::icon icon="heroicon-o-calendar-days" class="h-5 w-5" />
                 </div>
-                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                    Agenda operasional {{ $upcomingWindowLabel }}
-                </p>
+
+                <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h2 id="upcoming-events-heading" class="text-base font-semibold tracking-tight text-gray-900 dark:text-white">
+                            Event 30 Hari ke Depan
+                        </h2>
+                        <span class="inline-flex items-center rounded-full bg-primary-50 px-2.5 py-0.5 text-xs font-semibold text-primary-700 ring-1 ring-inset ring-primary-600/15 dark:bg-primary-500/15 dark:text-primary-300 dark:ring-primary-400/25">
+                            {{ $totalUpcomingCount }} Event
+                        </span>
+                    </div>
+                    <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                        Periode {{ $upcomingWindowLabel }}
+                    </p>
+                </div>
             </div>
         </div>
 
         @if ($upcomingEvents->isEmpty())
-            <div class="flex flex-col items-center justify-center px-5 pt-4 pb-8 text-center sm:px-6">
+            <div class="flex flex-col items-center justify-center px-5 py-8 text-center sm:px-6">
                 <div class="mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl bg-gray-50 text-gray-400 ring-1 ring-inset ring-gray-200/70 dark:bg-gray-800/80 dark:text-gray-500 dark:ring-gray-700/60">
                     <x-filament::icon icon="heroicon-o-calendar-days" class="h-5 w-5" />
                 </div>
@@ -65,84 +72,66 @@
                 </p>
             </div>
         @else
-            <div class="px-2.5 pb-4 sm:px-4 sm:pb-5">
-                <div @class([
-                    'relative space-y-1.5',
-                    'max-h-[30rem] overflow-y-auto pr-1' => $isExpanded && $totalUpcomingCount > 8,
-                ])>
-                    {{-- Garis Timeline Vertikal Lembut --}}
-                    @if ($visibleUpcomingEvents->count() > 1)
-                        <div
-                            aria-hidden="true"
-                            class="pointer-events-none absolute top-8 bottom-8 left-11 w-px bg-gray-200/75 sm:left-12 dark:bg-gray-800"
-                        ></div>
-                    @endif
-
+            <div class="p-4 sm:p-5">
+                <div
+                    data-testid="upcoming-events-grid"
+                    class="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3"
+                >
                     @foreach ($visibleUpcomingEvents as $event)
-                        @php
-                            $badge = $event['date_badge'] ?? ['month_label' => '-', 'day_label' => '-', 'is_multi_day' => false];
-                        @endphp
-
                         <a
                             href="{{ $event['detail_url'] }}"
                             data-upcoming-event="{{ $event['invoice_number'] }}"
-                            class="group relative flex items-start gap-3.5 rounded-xl px-3 py-3 transition-colors duration-150 hover:bg-gray-50/90 sm:items-center sm:gap-4 sm:px-4 sm:py-3.5 dark:hover:bg-gray-800/50"
+                            class="group relative flex h-full flex-col justify-between rounded-xl border border-gray-200/90 bg-white p-4 shadow-sm transition-all duration-150 hover:border-primary-300 hover:bg-primary-50/20 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-600 dark:border-gray-800 dark:bg-gray-900 dark:hover:border-primary-500/50 dark:hover:bg-gray-800/70"
                         >
-                            {{-- Date Badge (Kotak Tanggal Membulat di Sebelah Kiri) --}}
-                            <div
-                                title="{{ $event['event_date_label'] }}"
-                                class="relative z-10 flex h-14 w-16 shrink-0 flex-col items-center justify-center rounded-xl border border-gray-200/70 bg-gray-50/95 px-1.5 text-center transition-colors duration-150 group-hover:border-gray-300 group-hover:bg-white dark:border-gray-700/70 dark:bg-gray-800 dark:group-hover:border-gray-600"
-                            >
-                                <span class="text-[10px] font-semibold uppercase tracking-wider leading-none text-gray-500 dark:text-gray-400">
-                                    {{ $badge['month_label'] }}
-                                </span>
-                                <span @class([
-                                    'mt-1 font-bold leading-none tracking-tight tabular-nums text-gray-900 dark:text-white',
-                                    'text-[15px]' => $badge['is_multi_day'],
-                                    'text-xl' => ! $badge['is_multi_day'],
-                                ])>
-                                    {{ $badge['day_label'] }}
-                                </span>
-                            </div>
-
-                            {{-- Konten Event & Nominal Finansial --}}
-                            <div class="flex min-w-0 flex-1 flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                                {{-- Urutan Informasi: 1. Nama Event, 2. Klien & Nomor Invoice, 3. Status & Hari Lagi --}}
-                                <div class="min-w-0 flex-1">
-                                    <h3 class="line-clamp-2 text-sm font-semibold tracking-tight text-gray-900 transition-colors duration-150 group-hover:text-primary-600 sm:truncate sm:text-[15px] dark:text-white dark:group-hover:text-primary-400">
-                                        {{ $event['event_name'] }}
-                                    </h3>
-
-                                    <p class="mt-0.5 truncate text-xs text-gray-500 sm:text-[13px] dark:text-gray-400">
-                                        <span>{{ $event['client_name'] }}</span>
-                                        <span class="mx-1.5 text-gray-300 dark:text-gray-600">·</span>
-                                        <span class="font-mono text-xs text-gray-400 dark:text-gray-500">{{ $event['invoice_number'] }}</span>
-                                    </p>
-
-                                    <div class="mt-2 flex flex-wrap items-center gap-2">
-                                        <span class="inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium {{ $statusBadgeClasses($event['status']) }}">
-                                            {{ $event['status'] }}
-                                        </span>
-                                        <span class="text-xs text-gray-300 dark:text-gray-600">·</span>
-                                        <span @class([
-                                            'text-xs',
-                                            'font-medium text-gray-700 dark:text-gray-200' => $event['is_urgent'],
-                                            'text-gray-500 dark:text-gray-400' => ! $event['is_urgent'],
-                                        ])>
-                                            {{ $event['relative_day_label'] }}
-                                        </span>
+                            <div>
+                                {{-- Baris Atas: Tanggal Acara & Countdown --}}
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-primary-700 dark:text-primary-300">
+                                        <x-filament::icon icon="heroicon-m-calendar" class="h-3.5 w-3.5 shrink-0 text-primary-500 dark:text-primary-400" />
+                                        <span class="truncate">{{ $event['event_date_label'] }}</span>
                                     </div>
+
+                                    <span @class([
+                                        'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap',
+                                        'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/20 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-400/25' => $event['is_urgent'],
+                                        'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300' => ! $event['is_urgent'],
+                                    ])>
+                                        {{ $event['relative_day_label'] }}
+                                    </span>
                                 </div>
 
-                                {{-- Kanan: Total Invoice (Rupiah) + Chevron --}}
-                                <div class="flex shrink-0 items-center justify-between gap-2.5 sm:justify-end">
-                                    <span class="text-sm font-semibold tabular-nums text-gray-900 sm:text-[15px] dark:text-white">
+                                {{-- Informasi Utama: Nama Event --}}
+                                <h3
+                                    title="{{ $event['event_name'] }}"
+                                    class="mt-2.5 line-clamp-2 min-h-[2.5rem] text-[15px] leading-snug font-semibold tracking-tight text-gray-900 transition-colors duration-150 group-hover:text-primary-600 dark:text-white dark:group-hover:text-primary-400"
+                                >
+                                    {{ $event['event_name'] }}
+                                </h3>
+
+                                {{-- Nama Klien & Nomor Invoice --}}
+                                <div class="mt-2 space-y-0.5 text-xs text-gray-500 dark:text-gray-400">
+                                    <p class="truncate font-medium text-gray-700 dark:text-gray-300">
+                                        {{ $event['client_name'] }}
+                                    </p>
+                                    <p class="truncate font-mono text-[11px] text-gray-400 dark:text-gray-500">
+                                        {{ $event['invoice_number'] }}
+                                    </p>
+                                </div>
+                            </div>
+
+                            {{-- Footer Card: Status Pembayaran, Nilai Invoice & Indikator Panah --}}
+                            <div class="mt-3.5 flex items-center justify-between gap-2 border-t border-gray-100 pt-3 dark:border-gray-800">
+                                <span class="inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[11px] font-medium {{ $statusBadgeClasses($event['status']) }}">
+                                    {{ $event['status'] }}
+                                </span>
+
+                                <div class="flex min-w-0 items-center gap-1.5">
+                                    <span class="truncate text-sm font-bold tabular-nums text-primary-700 dark:text-white">
                                         {{ $event['formatted_total'] }}
                                     </span>
-
                                     <x-filament::icon
-                                        icon="heroicon-m-chevron-right"
-                                        class="h-4 w-4 shrink-0 text-gray-400 transition-all duration-150 group-hover:translate-x-0.5 group-hover:text-primary-600 dark:text-gray-500 dark:group-hover:text-primary-400"
+                                        icon="heroicon-m-arrow-right"
+                                        class="h-3.5 w-3.5 shrink-0 text-gray-400 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-primary-600 dark:text-gray-500 dark:group-hover:text-primary-400"
                                     />
                                 </div>
                             </div>
@@ -150,20 +139,20 @@
                     @endforeach
                 </div>
 
-                {{-- Tombol Lihat Semua jika jumlah event melebihi batas tampilan awal --}}
+                {{-- Tombol Lihat Semua Event jika jumlah event melebihi batas tampilan awal (6) --}}
                 @if ($hasMoreUpcomingEvents)
-                    <div class="mt-2.5 px-3 sm:px-4">
+                    <div class="mt-4 flex justify-center">
                         <button
                             type="button"
                             wire:click="toggleUpcomingEvents"
                             data-testid="toggle-upcoming-events"
-                            class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-gray-50/90 px-4 py-2.5 text-xs font-semibold text-gray-600 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-900 dark:bg-gray-800/60 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white"
+                            class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-gray-200/80 bg-gray-50/90 px-4 py-2 text-xs font-semibold text-primary-700 transition-colors duration-150 hover:border-primary-200 hover:bg-primary-50/50 hover:text-primary-800 sm:w-auto dark:border-gray-700/70 dark:bg-gray-800/60 dark:text-gray-200 dark:hover:bg-gray-800 dark:hover:text-white"
                         >
                             @if ($isExpanded)
-                                <span>Tampilkan Lebih Sedikit</span>
+                                <span>Sembunyikan Daftar Event</span>
                                 <x-filament::icon icon="heroicon-m-chevron-up" class="h-4 w-4" />
                             @else
-                                <span>Lihat Semua ({{ $totalUpcomingCount }} Event)</span>
+                                <span>Lihat Semua Event ({{ $totalUpcomingCount }})</span>
                                 <x-filament::icon icon="heroicon-m-chevron-down" class="h-4 w-4" />
                             @endif
                         </button>

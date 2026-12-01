@@ -9,7 +9,7 @@ use Filament\Resources\Pages\ListRecords;
 
 class ListInvoices extends ListRecords
 {
-    public const UPCOMING_PREVIEW_LIMIT = 4;
+    public const UPCOMING_PREVIEW_LIMIT = 6;
 
     protected static string $resource = InvoiceResource::class;
 
