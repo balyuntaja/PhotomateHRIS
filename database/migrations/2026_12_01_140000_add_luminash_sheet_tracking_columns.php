@@ -15,7 +15,7 @@ return new class extends Migration
                 $table->boolean('needs_manual_sheet_verification')
                     ->default(false)
                     ->after('validation_status')
-                    ->index();
+                    ->index('sr_manual_sheet_verif_idx');
             });
         }
 
