@@ -100,7 +100,7 @@ class ExpressEventRecap extends Model
             return 0;
         }
 
-        return (int) $report->grand_total_amount;
+        return $report->totalEventRevenue();
     }
 
     /**

@@ -20,6 +20,7 @@ class BackfillRekapSesiKeuangan extends Command
     protected $signature = 'keuangan:backfill-rekap-sesi
                             {--cabang= : Batasi ke satu cabang (cabang_id atau nama cabang, contoh: C0006, "Newspaper Janus", atau "Express Sharing Profit")}
                             {--dry-run : Tampilkan rencana perubahan tanpa menyimpan apa pun}
+                            {--restore-deleted : Pulihkan transaksi rekap berstatus terhapus (soft delete) apabila rekap sumbernya masih Approved}
                             {--actor= : ID karyawan yang dicatat sebagai pembuat transaksi backfill (opsional)}';
 
     protected $description = 'Rekonsiliasi rekap sesi yang sudah approved ke laporan keuangan: satukan transaksi lama per metode pembayaran menjadi satu transaksi gabungan per rekap (Newspaper Janus / Express Sharing Profit), catat rekap yang belum tersinkron tanpa membuat transaksi ganda, dan samakan kategori Pendapatan Booth pada transaksi hasil integrasi yang lama';
@@ -70,7 +71,7 @@ class BackfillRekapSesiKeuangan extends Command
         $this->line('Cabang: ' . ($cabang ? $cabang->nama_cabang . ' (' . $cabang->cabang_id . ')' : 'Semua cabang'));
 
         $categoryFixed = $this->syncIntegrationCategories($category, $dryRun);
-        $stats = $this->recordApprovedReports($dryRun, $actor, $cabang);
+        $stats = $this->recordApprovedReports($dryRun, $actor, $cabang, (bool) $this->option('restore-deleted'));
 
         $this->newLine();
         $this->table(['Ringkasan', 'Jumlah'], [
@@ -78,8 +79,10 @@ class BackfillRekapSesiKeuangan extends Command
             ['Transaksi lama per metode digabung' . ($dryRun ? ' (dry-run)' : ''), $stats['merged']],
             ['Rekap approved memenuhi syarat', $stats['eligible']],
             ['Rekap sudah tersinkron', $stats['alreadySynced']],
+            ['Rekap diselaraskan tanggal/akun/nominal' . ($dryRun ? ' (dry-run)' : ''), $stats['reconciled']],
             ['Rekap akan disinkronkan' . ($dryRun ? ' (dry-run)' : ''), $stats['pending']],
-            ['Transaksi keuangan dibuat', $stats['created']],
+            ['Transaksi keuangan dibuat/dipulihkan', $stats['created']],
+            ['Transaksi rekap batal dibersihkan' . ($dryRun ? ' (dry-run)' : ''), $stats['reversedOrphans']],
             ['Rekap gagal diproses', $stats['failed']],
             ['Rekap perlu ditinjau', $stats['needsReview']],
             ['Rekap dilewati (Grand Total tidak valid)', $stats['skippedNoAmount']],
@@ -118,13 +121,17 @@ class BackfillRekapSesiKeuangan extends Command
     {
         $query = FinancialTransaction::withTrashed()
             ->whereIn('source_type', [SessionReportFinancialService::SOURCE, LuminashImportService::SOURCE])
-            ->where('category_id', '!=', $category->id);
+            ->where(function ($q) use ($category): void {
+                $q->where('category_id', '!=', $category->id)
+                    ->orWhereNull('parent_category_id');
+            });
 
         $count = (clone $query)->count();
 
         if (! $dryRun && $count > 0) {
             $query->update([
                 'category_id' => $category->id,
+                'parent_category_id' => $category->parent_category_id,
                 'updated_at' => now(),
             ]);
         }
@@ -133,9 +140,9 @@ class BackfillRekapSesiKeuangan extends Command
     }
 
     /**
-     * @return array{eligible: int, alreadySynced: int, pending: int, created: int, merged: int, failed: int, needsReview: int, skippedNoAmount: int, skippedImport: int, issues: array<int, array<int, string>>}
+     * @return array{eligible: int, alreadySynced: int, reconciled: int, pending: int, created: int, merged: int, reversedOrphans: int, failed: int, needsReview: int, skippedNoAmount: int, skippedImport: int, issues: array<int, array<int, string>>}
      */
-    private function recordApprovedReports(bool $dryRun, ?Karyawan $actor, ?Cabang $cabang): array
+    private function recordApprovedReports(bool $dryRun, ?Karyawan $actor, ?Cabang $cabang, bool $restoreDeleted = false): array
     {
         $importedReportIds = LuminashImportRow::query()
             ->whereNotNull('session_report_id')
@@ -147,9 +154,11 @@ class BackfillRekapSesiKeuangan extends Command
         $stats = [
             'eligible' => 0,
             'alreadySynced' => 0,
+            'reconciled' => 0,
             'pending' => 0,
             'created' => 0,
             'merged' => 0,
+            'reversedOrphans' => 0,
             'failed' => 0,
             'needsReview' => 0,
             'skippedNoAmount' => 0,
@@ -159,13 +168,13 @@ class BackfillRekapSesiKeuangan extends Command
 
         $query = SessionReport::query()
             ->where('status', SessionReport::STATUS_APPROVED)
-            ->with('cabang');
+            ->with(['cabang', 'submitter', 'crews']);
 
         if ($cabang) {
             $query->where('cabang_id', $cabang->cabang_id);
         }
 
-        $query->chunkById(100, function ($reports) use (&$stats, $service, $importedReportIds, $dryRun, $actor): void {
+        $query->chunkById(100, function ($reports) use (&$stats, $service, $importedReportIds, $dryRun, $actor, $restoreDeleted): void {
             foreach ($reports as $report) {
                 if (in_array($report->id, $importedReportIds, true)) {
                     $stats['skippedImport']++;
@@ -173,7 +182,7 @@ class BackfillRekapSesiKeuangan extends Command
                     continue;
                 }
 
-                if ((int) $report->grand_total_amount <= 0) {
+                if ($service->effectiveReportRevenue($report) <= 0) {
                     $stats['skippedNoAmount']++;
 
                     continue;
@@ -215,9 +224,9 @@ class BackfillRekapSesiKeuangan extends Command
                     }
                 }
 
-                $expected = $service->expectedSources($report);
+                $expectedSourceIds = $service->expectedSourceIds($report);
 
-                if ($expected === []) {
+                if ($expectedSourceIds === []) {
                     $stats['needsReview']++;
                     $stats['issues'][] = [$report->report_number, 'Grand Total ' . $report->grand_total_amount . ' tidak dapat dipetakan ke nominal Tunai/QRIS'];
 
@@ -226,7 +235,7 @@ class BackfillRekapSesiKeuangan extends Command
 
                 $existing = FinancialTransaction::withTrashed()
                     ->where('source_type', SessionReportFinancialService::SOURCE)
-                    ->whereIn('source_id', array_keys($expected))
+                    ->whereIn('source_id', $expectedSourceIds)
                     ->get()
                     ->groupBy('source_id');
 
@@ -237,7 +246,7 @@ class BackfillRekapSesiKeuangan extends Command
                         $reasons[] = 'Terdapat ' . $rows->count() . ' transaksi untuk referensi ' . $sourceId;
                     }
 
-                    if ($rows->contains(fn (FinancialTransaction $row): bool => $row->trashed())) {
+                    if (! $restoreDeleted && $rows->contains(fn (FinancialTransaction $row): bool => $row->trashed())) {
                         $reasons[] = 'Transaksi referensi ' . $sourceId . ' berstatus terhapus (soft delete)';
                     }
                 }
@@ -248,16 +257,26 @@ class BackfillRekapSesiKeuangan extends Command
                     ->where('source_type', SessionReportFinancialService::SOURCE)
                     ->whereNull('deleted_at')
                     ->where('description', 'like', '%' . $report->report_number . '%')
-                    ->whereNotIn('source_id', array_keys($expected))
+                    ->whereNotIn('source_id', $expectedSourceIds)
                     ->pluck('source_id');
 
                 if ($suspects->isNotEmpty()) {
                     $reasons[] = 'Ada transaksi dengan nomor rekap sama tetapi referensi berbeda: ' . $suspects->implode(', ');
                 }
 
-                $missing = array_values(array_diff(array_keys($expected), $existing->keys()->all()));
+                $missing = array_values(array_diff($expectedSourceIds, $existing->keys()->all()));
+                $hasTrashed = $existing->flatten(1)->contains(fn (FinancialTransaction $row): bool => $row->trashed());
 
-                if ($missing === [] && $reasons === []) {
+                if ($missing === [] && ! $hasTrashed && $reasons === []) {
+                    $reconciled = $service->reconcileExistingReportTransactions($report, $actor, $dryRun);
+                    if ($reconciled > 0) {
+                        $stats['reconciled'] += $reconciled;
+                        $prefix = $dryRun ? '[akan diselaraskan]' : '[diselaraskan]';
+                        $this->line('  ' . $prefix . ' ' . $report->report_number . ' · ' . $reconciled . ' transaksi ' . ($dryRun ? 'perlu diperbarui' : 'diperbarui'));
+
+                        continue;
+                    }
+
                     $stats['alreadySynced']++;
 
                     continue;
@@ -274,7 +293,8 @@ class BackfillRekapSesiKeuangan extends Command
 
                 if ($dryRun) {
                     $stats['pending']++;
-                    $this->line('  [akan dibuat] ' . $report->report_number . ' · ' . ($report->cabang?->nama_cabang ?? 'Tanpa Cabang') . ' · ' . implode(', ', $missing));
+                    $label = $hasTrashed ? 'akan dipulihkan' : 'akan dibuat';
+                    $this->line('  [' . $label . '] ' . $report->report_number . ' · ' . ($report->cabang?->nama_cabang ?? 'Tanpa Cabang') . ' · ' . implode(', ', $missing !== [] ? $missing : $expectedSourceIds));
 
                     continue;
                 }
@@ -282,7 +302,9 @@ class BackfillRekapSesiKeuangan extends Command
                 $stats['pending']++;
 
                 try {
-                    $created = DB::transaction(fn (): int => $service->record($report, $actor));
+                    $created = DB::transaction(fn (): int => $restoreDeleted
+                        ? $service->syncOnApproval($report, $actor)
+                        : $service->record($report, $actor));
 
                     $stats['created'] += $created;
                     $this->line('  [dibuat] ' . $report->report_number . ' · ' . $created . ' transaksi');
@@ -293,6 +315,36 @@ class BackfillRekapSesiKeuangan extends Command
                 }
             }
         });
+
+        // Bersihkan transaksi aktif yang sumber SessionReport-nya sudah tidak berstatus Approved
+        $orphanTxs = FinancialTransaction::query()
+            ->where('source_type', SessionReportFinancialService::SOURCE)
+            ->when($cabang, fn ($q) => $q->where('cabang_id', $cabang->cabang_id))
+            ->get();
+
+        if ($orphanTxs->isNotEmpty()) {
+            $reportIds = $orphanTxs
+                ->map(fn (FinancialTransaction $tx): int => (int) explode('-', (string) $tx->source_id)[0])
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+
+            $nonApprovedReports = SessionReport::query()
+                ->whereIn('id', $reportIds)
+                ->where('status', '!=', SessionReport::STATUS_APPROVED)
+                ->get()
+                ->keyBy('id');
+
+            foreach ($nonApprovedReports as $nonApproved) {
+                if ($dryRun) {
+                    $stats['reversedOrphans']++;
+                    $this->line('  [akan dibatalkan] ' . $nonApproved->report_number . ' (status ' . $nonApproved->status . ')');
+                } else {
+                    $stats['reversedOrphans'] += $service->reverseForReport($nonApproved, $actor, 'Status rekap sesi ' . $nonApproved->status);
+                }
+            }
+        }
 
         return $stats;
     }

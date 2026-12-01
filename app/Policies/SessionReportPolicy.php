@@ -78,19 +78,7 @@ class SessionReportPolicy
 
     protected function isAdminOrSuperAdmin(Karyawan $user): bool
     {
-        if ($user->isSuperAdmin()) {
-            return true;
-        }
-
-        if ($user->hasRole(['superadmin', 'Superadmin'])) {
-            return true;
-        }
-
-        return in_array(
-            strtolower(trim((string) $user->role?->name)),
-            ['admin', 'super admin', 'super_admin', 'superadmin'],
-            true
-        );
+        return $user->isAdminOrSuperAdmin();
     }
 
     /**

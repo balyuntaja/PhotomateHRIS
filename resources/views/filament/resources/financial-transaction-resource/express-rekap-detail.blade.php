@@ -41,7 +41,7 @@
             @if (count($rows) > 0)
                 <tfoot>
                     <tr class="border-t border-gray-200 font-semibold dark:border-white/10">
-                        <td class="py-2 pr-3" colspan="4">Total ({{ count($rows) }} metode)</td>
+                        <td class="py-2 pr-3" colspan="4">Total ({{ count($rows) }} komponen)</td>
                         <td class="py-2 pl-3 text-right">{{ \App\Utils\RupiahHelper::format($total) }}</td>
                     </tr>
                 </tfoot>

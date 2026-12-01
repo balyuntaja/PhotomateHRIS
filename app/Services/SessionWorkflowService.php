@@ -264,41 +264,51 @@ class SessionWorkflowService
         }
 
         return DB::transaction(function () use ($report, $supervisor, $note) {
-            $this->pricingService->recalculateReport($report);
+            // Kunci baris rekap agar dua approval bersamaan tidak sama-sama lolos.
+            $lockedReport = SessionReport::query()
+                ->whereKey($report->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
 
-            $report->status = SessionReport::STATUS_APPROVED;
-            $report->approved_by = $supervisor->karyawan_id;
-            $report->approved_at = now();
-            $report->saveQuietly();
+            if ($lockedReport->status === SessionReport::STATUS_APPROVED) {
+                throw new RuntimeException('Rekap sesi ini sudah berstatus disetujui.');
+            }
+
+            $this->pricingService->recalculateReport($lockedReport);
+
+            $lockedReport->status = SessionReport::STATUS_APPROVED;
+            $lockedReport->approved_by = $supervisor->karyawan_id;
+            $lockedReport->approved_at = now();
+            $lockedReport->saveQuietly();
 
             // Bonus harian Janus dihitung dari seluruh rekap approved pada hari yang sama,
             // sehingga angka bonus semua rekap hari itu diselaraskan setelah status berubah.
-            app(BranchBonusService::class)->syncDailyBonusAmounts($report);
+            app(BranchBonusService::class)->syncDailyBonusAmounts($lockedReport);
 
-            $this->logAction($report, $supervisor, 'APPROVED', $note ?: 'Validated.');
+            $this->logAction($lockedReport, $supervisor, 'APPROVED', $note ?: 'Validated.');
 
-            // Catat transaksi keuangan otomatis (kategori Pendapatan Booth, ditentukan backend).
-            // Bila kategori/mapping gagal, seluruh approval ikut dibatalkan dengan pesan jelas.
-            app(SessionReportFinancialService::class)->record($report, $supervisor);
+            // Catat & pastikan transaksi keuangan otomatis terbentuk secara idempoten (kategori Pendapatan Booth).
+            // Bila kategori/mapping/verifikasi gagal, seluruh approval ikut dibatalkan dengan pesan jelas.
+            app(SessionReportFinancialService::class)->syncOnApproval($lockedReport, $supervisor);
 
             // Catat pengurangan stok Kertas Foto otomatis khusus Express & Newspaper Janus mulai 7 November 2026.
-            app(SessionReportInventoryService::class)->syncForReport($report, $supervisor);
+            app(SessionReportInventoryService::class)->syncForReport($lockedReport, $supervisor);
 
             // Sinkronisasi otomatis ke Manajemen HPP Express apabila rekap Express sudah lengkap Nama & Tanggal Event.
-            if ($report->supportsEventDetail() && $report->hasCompleteEventDetail()) {
-                app(ExpressEventSyncService::class)->syncSingleReport($report, $supervisor);
+            if ($lockedReport->supportsEventDetail() && $lockedReport->hasCompleteEventDetail()) {
+                app(ExpressEventSyncService::class)->syncSingleReport($lockedReport, $supervisor);
             }
 
             // Notify submitter and crew
-            $notifiables = collect([$report->submitter])
-                ->merge($report->crews)
+            $notifiables = collect([$lockedReport->submitter])
+                ->merge($lockedReport->crews)
                 ->filter()
                 ->unique('karyawan_id');
 
             foreach ($notifiables as $crew) {
                 Notification::make()
                     ->title('Rekap Sesi Disetujui')
-                    ->body("Rekap sesi #{$report->report_number} telah disetujui oleh {$supervisor->nama_lengkap}.")
+                    ->body("Rekap sesi #{$lockedReport->report_number} telah disetujui oleh {$supervisor->nama_lengkap}.")
                     ->success()
                     ->sendToDatabase($crew);
             }
@@ -306,11 +316,13 @@ class SessionWorkflowService
             // Send email notification to submitter and crew asynchronously via queue
             $validNotifiables = $notifiables->filter(fn ($c) => !empty($c->email));
             if ($validNotifiables->isNotEmpty()) {
-                EmailNotification::send($validNotifiables, new SessionApprovedNotification($report));
+                EmailNotification::send($validNotifiables, new SessionApprovedNotification($lockedReport));
             }
 
+            $report->refresh();
+
             return $report;
-        });
+        }, 3);
     }
 
     /**
@@ -379,8 +391,13 @@ class SessionWorkflowService
 
             $freshReport = $lockedReport->fresh(['cabang', 'invoice', 'crews', 'transactions', 'submitter', 'approver', 'approvalLogs']);
 
-            if ($freshReport && $freshReport->isApproved() && $freshReport->supportsEventDetail() && $freshReport->hasCompleteEventDetail()) {
-                app(ExpressEventSyncService::class)->syncSingleReport($freshReport, $actor);
+            if ($freshReport && $freshReport->isApproved()) {
+                if ($freshReport->isExpressSharingProfit()) {
+                    app(SessionReportFinancialService::class)->syncForExpressReport($freshReport, $actor);
+                }
+                if ($freshReport->supportsEventDetail() && $freshReport->hasCompleteEventDetail()) {
+                    app(ExpressEventSyncService::class)->syncSingleReport($freshReport, $actor);
+                }
             }
 
             return $freshReport;
@@ -448,6 +465,7 @@ class SessionWorkflowService
                 ? trim($reason)
                 : sprintf('perubahan %d ke %d lembar', $previousSheets, $newTotalSheets);
 
+            app(SessionReportFinancialService::class)->syncOnApproval($lockedReport, $actor);
             app(SessionReportInventoryService::class)->syncForReport($lockedReport, $actor, $reasonContext);
             app(ExpressEventSyncService::class)->reconcileEventsForReport($lockedReport);
 
@@ -502,6 +520,11 @@ class SessionWorkflowService
 
             $this->logAction($lockedReport, $actor, 'APPROVAL_CANCELLED', $trimmedReason);
 
+            app(SessionReportFinancialService::class)->reverseForReport(
+                $lockedReport,
+                $actor,
+                'Approval dibatalkan: ' . $trimmedReason
+            );
             app(SessionReportInventoryService::class)->reverseForReport($lockedReport, $actor, $trimmedReason);
             app(ExpressEventSyncService::class)->reconcileEventsForReport($lockedReport);
 

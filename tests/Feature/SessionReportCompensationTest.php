@@ -3,12 +3,15 @@
 namespace Tests\Feature;
 
 use App\Filament\Pages\Dashboard;
+use App\Filament\Pages\KeuanganReport;
 use App\Filament\Resources\SessionReportResource\Pages\EditSessionReport;
 use App\Filament\Resources\SessionReportResource\Pages\ViewSessionReport;
 use App\Filament\Widgets\SessionOverviewWidget;
 use App\Livewire\SessionReportCompensationPanel;
 use App\Models\Cabang;
 use App\Models\ExpressEvent;
+use App\Models\ExpressEventRecap;
+use App\Models\ExpressEventRecapAllocation;
 use App\Models\FinancialAccount;
 use App\Models\FinancialCategory;
 use App\Models\FinancialParentCategory;
@@ -24,9 +27,8 @@ use App\Models\SessionReportCompensation;
 use App\Models\SessionReportCompensationAuditLog;
 use App\Models\SessionReportCompensationPayment;
 use App\Models\SessionTransaction;
-use App\Services\ExpressEventSyncService;
+use App\Services\ExpressRekapService;
 use App\Services\KeuanganService;
-use App\Services\PricingService;
 use App\Services\RekapPerbulanService;
 use App\Services\SessionCompensationFinancialService;
 use App\Services\SessionCompensationService;
@@ -132,6 +134,10 @@ class SessionReportCompensationTest extends TestCase
             'manage_session_compensation',
             'record_session_compensation_payment',
             'correct_session_compensation_payment',
+            'view_keuangan_report',
+            'export_keuangan_report',
+            'print_keuangan_report',
+            'view_financial_transactions',
         ])->get();
         $roleAdmin->syncPermissions($adminPerms);
         $roleSuperAdmin->syncPermissions($adminPerms);
@@ -173,7 +179,7 @@ class SessionReportCompensationTest extends TestCase
         return $user->fresh();
     }
 
-    protected function makeSharingProfitReport(array $overrides = [], int $sessionCount = 15, int $cashAmount = 300000, int $qrisAmount = 450000): SessionReport
+    protected function makeSharingProfitReport(array $overrides = [], int $sessionCount = 15, int $cashAmount = 305000, int $qrisAmount = 400000): SessionReport
     {
         $reportDate = $overrides['report_date'] ?? now()->toDateString();
         $status = $overrides['status'] ?? SessionReport::STATUS_APPROVED;
@@ -188,11 +194,11 @@ class SessionReportCompensationTest extends TestCase
             'total_sessions' => $sessionCount * 2,
             'total_transactions' => $sessionCount,
             'total_cash_amount' => $cashAmount,
-            'total_cash_sessions' => $sessionCount,
-            'total_cash_transactions' => (int) floor($sessionCount / 2),
+            'total_cash_sessions' => $cashAmount > 0 ? max(1, (int) floor($sessionCount / 2)) : 0,
+            'total_cash_transactions' => $cashAmount > 0 ? max(1, (int) floor($sessionCount / 2)) : 0,
             'total_qris_amount' => $qrisAmount,
-            'total_qris_sessions' => $sessionCount,
-            'total_qris_transactions' => $sessionCount - (int) floor($sessionCount / 2),
+            'total_qris_sessions' => $qrisAmount > 0 ? max(1, $sessionCount - (int) floor($sessionCount / 2)) : 0,
+            'total_qris_transactions' => $qrisAmount > 0 ? max(1, $sessionCount - (int) floor($sessionCount / 2)) : 0,
             'grand_total_amount' => $cashAmount + $qrisAmount,
             'bonus_amount' => 0,
             'validation_status' => 'VALID',
@@ -209,7 +215,7 @@ class SessionReportCompensationTest extends TestCase
                 SessionTransaction::create([
                     'session_report_id' => $report->id,
                     'payment_method' => 'CASH',
-                    'session_count' => max(1, $sessionCount),
+                    'session_count' => max(1, (int) floor($sessionCount / 2)),
                     'amount' => $cashAmount,
                 ]);
             }
@@ -217,7 +223,7 @@ class SessionReportCompensationTest extends TestCase
                 SessionTransaction::create([
                     'session_report_id' => $report->id,
                     'payment_method' => 'QRIS',
-                    'session_count' => max(1, $sessionCount),
+                    'session_count' => max(1, $sessionCount - (int) floor($sessionCount / 2)),
                     'amount' => $qrisAmount,
                 ]);
             }
@@ -226,719 +232,856 @@ class SessionReportCompensationTest extends TestCase
         return $report->fresh(['cabang', 'crews', 'transactions']);
     }
 
-    public function test_hanya_express_sharing_profit_yang_menampilkan_informasi_ganti_rugi(): void
+    protected function findReportTransaction(SessionReport $report): ?FinancialTransaction
+    {
+        return FinancialTransaction::where('source_type', 'session_report')
+            ->where(function ($q) use ($report): void {
+                $q->where('source_id', (string) $report->id)
+                    ->orWhere('source_id', 'like', $report->id . '-%');
+            })
+            ->first();
+    }
+
+    public function test_hanya_express_sharing_profit_yang_menampilkan_panel_ganti_rugi_tanpa_edit_kesepakatan(): void
     {
         $sharingReport = $this->makeSharingProfitReport();
+        $draftSharingReport = $this->makeSharingProfitReport([
+            'status' => SessionReport::STATUS_DRAFT,
+            'event_note' => 'Draft Sharing Profit',
+        ]);
 
         $otherReports = [
             'self_run' => $this->makeSharingProfitReport(['cabang_id' => $this->cabangSelfRun->cabang_id]),
             'sewa' => $this->makeSharingProfitReport(['cabang_id' => $this->cabangSewa->cabang_id]),
-            'janus' => $this->makeSharingProfitReport(['cabang_id' => $this->cabangJanus->cabang_id, 'event_note' => null, 'event_date' => null]),
-            'golio' => $this->makeSharingProfitReport(['cabang_id' => $this->cabangGolio->cabang_id, 'event_note' => null, 'event_date' => null]),
+            'janus' => $this->makeSharingProfitReport([
+                'cabang_id' => $this->cabangJanus->cabang_id,
+                'manual_cash_amount' => 305000,
+                'manual_qris_amount' => 400000,
+            ]),
+            'golio' => $this->makeSharingProfitReport([
+                'cabang_id' => $this->cabangGolio->cabang_id,
+                'manual_cash_amount' => 305000,
+                'manual_qris_amount' => 400000,
+            ]),
         ];
 
         $this->actingAs($this->admin);
 
-        // Express Sharing Profit shows the section on View & Livewire component
-        $this->get(ViewSessionReport::getUrl(['record' => $sharingReport]))
-            ->assertOk()
-            ->assertSee('Informasi Ganti Rugi');
+        // Panel disederhanakan muncul di View & Edit Express Sharing Profit tanpa fitur Edit Kesepakatan
+        Livewire::test(ViewSessionReport::class, ['record' => $sharingReport->getRouteKey()])
+            ->assertSee('Pendapatan Event')
+            ->assertSee('Pendapatan Booth')
+            ->assertSee('Total Ganti Rugi')
+            ->assertSee('Total Pendapatan')
+            ->assertSee('Pembayaran Ganti Rugi')
+            ->assertSee('Tambah Pembayaran')
+            ->assertDontSee('Edit Kesepakatan')
+            ->assertDontSee('Atur Kesepakatan')
+            ->assertDontSee('Ketentuan Kerja Sama')
+            ->assertDontSee('Evaluasi Realisasi Event');
 
-        Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $sharingReport->id])
-            ->assertSee('Informasi Ganti Rugi')
-            ->assertSee('Atur Kesepakatan');
+        Livewire::test(EditSessionReport::class, ['record' => $draftSharingReport->getRouteKey()])
+            ->assertSee('Pendapatan Event')
+            ->assertSee('Pembayaran Ganti Rugi')
+            ->assertDontSee('Edit Kesepakatan');
 
-        // Also appears on EditSessionReport when DRAFT
-        $draftSharing = $this->makeSharingProfitReport(['status' => SessionReport::STATUS_DRAFT]);
-        $this->get(EditSessionReport::getUrl(['record' => $draftSharing]))
-            ->assertOk()
-            ->assertSee('Informasi Ganti Rugi');
-
-        // Other branches MUST NOT display the section and MUST fail backend guard
-        foreach ($otherReports as $branchKey => $otherReport) {
-            $this->get(ViewSessionReport::getUrl(['record' => $otherReport]))
-                ->assertOk()
-                ->assertDontSee('Informasi Ganti Rugi');
+        // Cabang selain Express Sharing Profit tidak menampilkan panel & ditolak backend
+        $service = app(SessionCompensationService::class);
+        foreach ($otherReports as $otherReport) {
+            Livewire::test(ViewSessionReport::class, ['record' => $otherReport->getRouteKey()])
+                ->assertDontSee('Pembayaran Ganti Rugi');
 
             Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $otherReport->id])
-                ->assertDontSee('Informasi Ganti Rugi')
-                ->call('openAgreementForm')
-                ->assertNotified('Fitur tidak tersedia');
-
-            $draftOther = $this->makeSharingProfitReport([
-                'cabang_id' => $otherReport->cabang_id,
-                'status' => SessionReport::STATUS_DRAFT,
-                'event_note' => null,
-                'event_date' => null,
-            ]);
-            if (in_array($branchKey, ['self_run', 'sewa'], true)) {
-                $draftOther->refresh();
-            }
-            $this->get(EditSessionReport::getUrl(['record' => $draftOther]))
-                ->assertOk()
-                ->assertDontSee('Informasi Ganti Rugi');
+                ->assertDontSee('Pembayaran Ganti Rugi');
 
             try {
-                app(SessionCompensationService::class)->saveAgreement($otherReport, $this->admin, [
-                    'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-                    'agreed_compensation_amount' => 500000,
+                $service->recordPayment($otherReport, $this->admin, [
+                    'amount' => 200000,
+                    'payment_date' => now()->toDateString(),
+                    'payment_method_id' => $this->transferMethod->id,
+                    'paid_by' => 'Partner X',
                 ]);
-                $this->fail("Cabang {$branchKey} seharusnya ditolak.");
+                $this->fail('Non-Express Sharing Profit harus ditolak saat mencatat ganti rugi.');
             } catch (RuntimeException $e) {
                 $this->assertStringContainsString('Express Sharing Profit', $e->getMessage());
             }
         }
     }
 
-    public function test_skenario_1_dan_2_target_minimum_20_sesi_dan_40_sesi_fleksibel_tanpa_aturan_permanen(): void
+    public function test_skenario_1_event_tanpa_ganti_rugi_menggunakan_pendapatan_booth_saja(): void
     {
-        $service = app(SessionCompensationService::class);
+        $report = $this->makeSharingProfitReport([
+            'event_note' => 'Event Kampus Merdeka',
+        ], sessionCount: 15, cashAmount: 305000, qrisAmount: 400000);
+
+        $createdCount = app(SessionReportFinancialService::class)->record($report);
+        $this->assertSame(1, $createdCount);
+
+        $tx = $this->findReportTransaction($report);
+
+        $this->assertSame(705000, $report->boothRevenue());
+        $this->assertSame(0, $report->validCompensationAmount());
+        $this->assertSame(705000, $report->totalEventRevenue());
+        $this->assertNotNull($tx);
+        $this->assertSame(705000, (int) $tx->amount);
+        $this->assertStringNotContainsString('Termasuk Ganti Rugi', (string) $tx->description);
+
+        $this->assertSame(1, FinancialTransaction::where('source_type', 'session_report')->count());
+        $this->assertSame(0, FinancialTransaction::where('source_type', SessionCompensationFinancialService::SOURCE)->count());
+        $this->assertDatabaseMissing('financial_categories', ['name' => SessionCompensationFinancialService::CATEGORY_NAME]);
+
         $this->actingAs($this->admin);
-
-        // Fresh report must have NO hardcoded default targets (neither 40 sessions nor 1.500.000)
-        $freshReport = $this->makeSharingProfitReport([], sessionCount: 25, cashAmount: 400000, qrisAmount: 400000);
-        $defaultEval = $service->evaluateReportPerformance($freshReport);
-        $this->assertNull($defaultEval['min_sessions']);
-        $this->assertNull($defaultEval['min_revenue']);
-        $this->assertSame('Tidak Ada Target', $defaultEval['session_status_label']);
-        $this->assertSame('Tidak Ada Target', $defaultEval['revenue_status_label']);
-        $this->assertSame('Tidak Ada Kewajiban', $defaultEval['payment_status_label']);
-
-        // Skenario 1: Event A dengan target minimum 20 sesi (realisasi 25 sesi -> Memenuhi Target)
-        $compA = $service->saveAgreement($freshReport, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_NONE,
-            'min_sessions' => 20,
-            'min_revenue' => null,
-            'agreement_notes' => 'Minimal 20 sesi, tercapai.',
-        ]);
-        $evalA = $service->evaluateReportPerformance($freshReport, $compA);
-        $this->assertSame(20, $evalA['min_sessions']);
-        $this->assertSame(25, $evalA['actual_sessions']);
-        $this->assertSame('Memenuhi Target', $evalA['session_status_label']);
-        $this->assertSame('Tidak Ada Target', $evalA['revenue_status_label']);
-
-        // Skenario 2: Event B dengan target minimum 40 sesi (realisasi 25 sesi -> Tidak Memenuhi Target)
-        $reportB = $this->makeSharingProfitReport([], sessionCount: 25, cashAmount: 500000, qrisAmount: 500000);
-        $compB = $service->saveAgreement($reportB, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 40,
-            'min_revenue' => null,
-            'agreed_compensation_amount' => 750000,
-            'agreement_notes' => 'Minimal 40 sesi, apabila tidak tercapai kompensasi Rp750.000.',
-        ]);
-        $evalB = $service->evaluateReportPerformance($reportB, $compB);
-        $this->assertSame(40, $evalB['min_sessions']);
-        $this->assertSame(25, $evalB['actual_sessions']);
-        $this->assertSame('Tidak Memenuhi Target', $evalB['session_status_label']);
-        // Nominal ganti rugi tetap manual 750.000, bukan hasil kalkulasi selisih sesi!
-        $this->assertSame(750000, $evalB['agreed_compensation_amount']);
-        $this->assertSame('Belum Dibayar', $evalB['payment_status_label']);
+        Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
+            ->assertSee('Rp 705.000')
+            ->assertSee('Rp 0')
+            ->assertSee('Belum ada pembayaran ganti rugi tercatat');
     }
 
-    public function test_skenario_3_4_5_6_7_kombinasi_target_omzet_sesi_dan_tanpa_kewajiban(): void
-    {
-        $service = app(SessionCompensationService::class);
-        $this->actingAs($this->superAdmin);
-
-        // Skenario 3 & 5: Target minimum omzet saja (Rp1.500.000, realisasi Rp1.100.000 -> Tidak Memenuhi Target)
-        $reportC = $this->makeSharingProfitReport([], sessionCount: 22, cashAmount: 600000, qrisAmount: 500000);
-        $compC = $service->saveAgreement($reportC, $this->superAdmin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => null,
-            'min_revenue' => 1500000,
-            'agreed_compensation_amount' => 400000,
-            'agreement_notes' => 'Minimal omzet Rp1.500.000, ganti rugi disepakati Rp400.000.',
-        ]);
-        $evalC = $service->evaluateReportPerformance($reportC, $compC);
-        $this->assertNull($evalC['min_sessions']);
-        $this->assertSame('Tidak Ada Target', $evalC['session_status_label']);
-        $this->assertSame(1500000, $evalC['min_revenue']);
-        $this->assertSame(1100000, $evalC['actual_revenue']);
-        $this->assertSame('Tidak Memenuhi Target', $evalC['revenue_status_label']);
-        $this->assertSame(400000, $evalC['total_obligation']);
-
-        // Skenario 4: Hanya target sesi (target 30, realisasi 30 -> Memenuhi Target)
-        $reportSesiOnly = $this->makeSharingProfitReport([], sessionCount: 30, cashAmount: 500000, qrisAmount: 500000);
-        $compSesiOnly = $service->saveAgreement($reportSesiOnly, $this->superAdmin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_NONE,
-            'min_sessions' => 30,
-            'min_revenue' => null,
-        ]);
-        $evalSesiOnly = $service->evaluateReportPerformance($reportSesiOnly, $compSesiOnly);
-        $this->assertSame('Memenuhi Target', $evalSesiOnly['session_status_label']);
-        $this->assertSame('Tidak Ada Target', $evalSesiOnly['revenue_status_label']);
-
-        // Kedua target diisi bersamaan (target sesi 20, target omzet 1.000.000; realisasi 25 sesi & 1.600.000)
-        $reportBoth = $this->makeSharingProfitReport([], sessionCount: 25, cashAmount: 800000, qrisAmount: 800000);
-        $compBoth = $service->saveAgreement($reportBoth, $this->superAdmin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_NONE,
-            'min_sessions' => 20,
-            'min_revenue' => 1000000,
-        ]);
-        $evalBoth = $service->evaluateReportPerformance($reportBoth, $compBoth);
-        $this->assertSame('Memenuhi Target', $evalBoth['session_status_label']);
-        $this->assertSame('Memenuhi Target', $evalBoth['revenue_status_label']);
-
-        // Skenario 6: Event tanpa target minimum (keduanya kosong), tetap bisa ada kewajiban ganti rugi manual
-        $reportNoTarget = $this->makeSharingProfitReport([], sessionCount: 10, cashAmount: 200000, qrisAmount: 200000);
-        $compNoTarget = $service->saveAgreement($reportNoTarget, $this->superAdmin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => null,
-            'min_revenue' => null,
-            'agreed_compensation_amount' => 350000,
-            'agreement_notes' => 'Kesepakatan khusus penggantian kerusakan alat.',
-        ]);
-        $evalNoTarget = $service->evaluateReportPerformance($reportNoTarget, $compNoTarget);
-        $this->assertNull($evalNoTarget['min_sessions']);
-        $this->assertNull($evalNoTarget['min_revenue']);
-        $this->assertSame('Tidak Ada Target', $evalNoTarget['session_status_label']);
-        $this->assertSame('Tidak Ada Target', $evalNoTarget['revenue_status_label']);
-        $this->assertSame(350000, $evalNoTarget['total_obligation']);
-
-        // Skenario 7: Event tanpa kewajiban ganti rugi -> Tidak Ada Kewajiban, tidak bisa catat pembayaran
-        $reportNoOblig = $this->makeSharingProfitReport([], sessionCount: 18);
-        $service->saveAgreement($reportNoOblig, $this->superAdmin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_NONE,
-            'min_sessions' => 20,
-            'agreement_notes' => 'Dibebaskan dari ganti rugi oleh manajemen.',
-        ]);
-
-        Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $reportNoOblig->id])
-            ->assertSee('Tidak Ada Kewajiban')
-            ->assertDontSee('Catat Pembayaran Ganti Rugi');
-
-        $this->expectException(ValidationException::class);
-        $service->recordPayment($reportNoOblig, $this->superAdmin, [
-            'amount' => 100000,
-            'payment_date' => now()->toDateString(),
-            'payment_method_id' => $this->transferMethod->id,
-            'paid_by' => 'Panitia Event',
-        ]);
-    }
-
-    public function test_skenario_8_pembayaran_penuh_via_livewire_dan_bukti_pembayaran(): void
+    public function test_skenario_2_event_dengan_satu_pembayaran_ganti_rugi_menambah_pendapatan_event_secara_terpadu(): void
     {
         Storage::fake('public');
-        $this->actingAs($this->admin);
 
-        $report = $this->makeSharingProfitReport();
+        // Event dengan 12 sesi tetap bisa mencatat ganti rugi berapa pun sesuai kesepakatan (tanpa target paten)
+        $report = $this->makeSharingProfitReport([
+            'event_note' => 'Wedding Fair Surabaya',
+        ], sessionCount: 12, cashAmount: 305000, qrisAmount: 400000);
+
+        app(SessionReportFinancialService::class)->record($report);
+        $baseTx = $this->findReportTransaction($report);
+        $this->assertNotNull($baseTx);
+        $this->assertSame(705000, (int) $baseTx->amount);
+
+        // 1. Admin menambah 1 pembayaran ganti rugi Rp 630.000 via UI Livewire lengkap dengan bukti
+        $this->actingAs($this->admin);
+        $evidence = UploadedFile::fake()->image('bukti-transfer-ganti-rugi.jpg');
 
         Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
-            ->call('openAgreementForm')
-            ->fillForm([
-                'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-                'min_sessions' => 20,
-                'agreed_compensation_amount' => 500000,
-                'agreement_notes' => 'Target 20 sesi, kompensasi Rp500.000.',
-            ], 'agreementForm')
-            ->call('saveAgreement')
-            ->assertHasNoFormErrors([], 'agreementForm')
-            ->assertSee('Belum Dibayar')
             ->call('openPaymentForm')
-            ->fillForm([
-                'amount' => 500000,
-                'payment_date' => '2026-11-30',
-                'payment_method_id' => $this->transferMethod->id,
-                'paid_by' => 'Event Organizer Nusantara',
-                'notes' => 'Pelunasan penuh via transfer BCA',
-                'evidence_upload' => UploadedFile::fake()->image('bukti-transfer.png'),
-            ], 'paymentForm')
+            ->set('paymentData.payment_date', $report->report_date->format('Y-m-d'))
+            ->set('paymentData.amount', 630000)
+            ->set('paymentData.payment_method_id', $this->transferMethod->id)
+            ->set('paymentData.paid_by', 'PT Pihak Kedua Jaya')
+            ->set('paymentData.notes', 'Pelunasan ganti rugi sesuai kesepakatan event')
+            ->set('paymentData.evidence_upload', $evidence)
             ->call('savePayment')
-            ->assertHasNoFormErrors([], 'paymentForm')
-            ->assertSee('Lunas')
-            ->assertSee('Event Organizer Nusantara')
-            ->assertSee('Rp 500.000');
+            ->assertHasNoErrors()
+            ->assertDispatched('session-report-updated');
 
-        $payment = SessionReportCompensationPayment::firstOrFail();
-        $this->assertSame(500000, $payment->amount);
-        $this->assertSame($this->admin->karyawan_id, $payment->recorded_by);
+        $report->refresh();
+        $this->assertSame(705000, $report->boothRevenue());
+        $this->assertSame(630000, $report->validCompensationAmount());
+        $this->assertSame(1335000, $report->totalEventRevenue());
+
+        $payment = SessionReportCompensationPayment::where('session_report_id', $report->id)->firstOrFail();
+        $this->assertSame(630000, (int) $payment->amount);
+        $this->assertSame('valid', $payment->status);
+        $this->assertSame('PT Pihak Kedua Jaya', $payment->paid_by);
+        $this->assertSame($this->transferMethod->id, $payment->payment_method_id);
         $this->assertNotNull($payment->evidence_path);
         Storage::disk('public')->assertExists($payment->evidence_path);
 
-        $summary = app(SessionCompensationService::class)->evaluateReportPerformance($report->fresh());
-        $this->assertSame(500000, $summary['total_obligation']);
-        $this->assertSame(500000, $summary['total_paid']);
-        $this->assertSame(0, $summary['remaining_amount']);
-        $this->assertSame('Lunas', $summary['payment_status_label']);
-    }
+        // Hanya ADA SATU transaksi pendapatan event di Transaksi Keuangan (update in-place, BUKAN transaksi terpisah)
+        $activeTxs = FinancialTransaction::all();
+        $this->assertCount(1, $activeTxs);
+        $eventTx = $activeTxs->first();
+        $this->assertSame($baseTx->id, $eventTx->id);
+        $this->assertSame('session_report', $eventTx->source_type);
+        $this->assertSame((string) $report->id, $eventTx->source_id);
+        $this->assertSame(1335000, (int) $eventTx->amount);
+        $this->assertNull($eventTx->payment_method_id);
+        $this->assertSame(SessionReportFinancialService::CATEGORY_NAME, $eventTx->category->name);
+        $this->assertSame('Photomate Express', $eventTx->account->name);
+        $this->assertStringContainsString('Termasuk Ganti Rugi (Rp 630.000)', (string) $eventTx->description);
+        $this->assertSame($eventTx->id, $payment->financial_transaction_id);
 
-    public function test_skenario_9_pembayaran_bertahap_tersimpan_sebagai_record_terpisah(): void
-    {
-        $this->actingAs($this->admin);
-        $service = app(SessionCompensationService::class);
-        $report = $this->makeSharingProfitReport();
+        // Tidak ada transaksi atau kategori Pendapatan Ganti Rugi terpisah
+        $this->assertSame(0, FinancialTransaction::withTrashed()->where('source_type', SessionCompensationFinancialService::SOURCE)->count());
+        $this->assertSame(1, SessionReportCompensationAuditLog::where('session_report_id', $report->id)->where('action', SessionReportCompensationAuditLog::ACTION_PAYMENT_RECORDED)->count());
 
-        $service->saveAgreement($report, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 25,
-            'agreed_compensation_amount' => 500000,
-        ]);
-
-        // Pembayaran 1: Rp200.000 -> Sebagian Dibayar, Sisa Rp300.000
-        $p1 = $service->recordPayment($report, $this->admin, [
-            'amount' => 200000,
-            'payment_date' => '2026-11-28',
-            'payment_method_id' => $this->transferMethod->id,
-            'paid_by' => 'Bpk. Hendra (Pihak Kedua)',
-            'notes' => 'Termin 1',
-        ]);
-        $eval1 = $service->evaluateReportPerformance($report->fresh());
-        $this->assertSame(200000, $eval1['total_paid']);
-        $this->assertSame(300000, $eval1['remaining_amount']);
-        $this->assertSame('Sebagian Dibayar', $eval1['payment_status_label']);
-
-        // Pembayaran 2: Rp150.000 -> Sebagian Dibayar, Sisa Rp150.000
-        $p2 = $service->recordPayment($report, $this->admin, [
-            'amount' => 150000,
-            'payment_date' => '2026-11-29',
-            'payment_method_id' => $this->cashMethod->id,
-            'paid_by' => 'Bpk. Hendra (Pihak Kedua)',
-            'notes' => 'Termin 2',
-        ]);
-        $eval2 = $service->evaluateReportPerformance($report->fresh());
-        $this->assertSame(350000, $eval2['total_paid']);
-        $this->assertSame(150000, $eval2['remaining_amount']);
-        $this->assertSame('Sebagian Dibayar', $eval2['payment_status_label']);
-
-        // Pembayaran 3: Rp150.000 -> Lunas, Sisa Rp0
-        $p3 = $service->recordPayment($report, $this->superAdmin, [
-            'amount' => 150000,
-            'payment_date' => '2026-11-30',
-            'payment_method_id' => $this->transferMethod->id,
-            'paid_by' => 'Bpk. Hendra (Pihak Kedua)',
-            'notes' => 'Termin 3 pelunasan',
-        ]);
-        $eval3 = $service->evaluateReportPerformance($report->fresh());
-        $this->assertSame(500000, $eval3['total_paid']);
-        $this->assertSame(0, $eval3['remaining_amount']);
-        $this->assertSame('Lunas', $eval3['payment_status_label']);
-
-        // All 3 records remain separate in database (never overwritten)
-        $this->assertCount(3, SessionReportCompensationPayment::where('session_report_id', $report->id)->get());
-        $this->assertSame(200000, $p1->fresh()->amount);
-        $this->assertSame(150000, $p2->fresh()->amount);
-        $this->assertSame(150000, $p3->fresh()->amount);
-    }
-
-    public function test_skenario_10_perubahan_nominal_kewajiban_setelah_pembayaran_menghitung_ulang_dan_deteksi_kelebihan(): void
-    {
-        $this->actingAs($this->admin);
-        $service = app(SessionCompensationService::class);
-        $report = $this->makeSharingProfitReport();
-
-        $service->saveAgreement($report, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 25,
-            'agreed_compensation_amount' => 500000,
-        ]);
-
-        $payment = $service->recordPayment($report, $this->admin, [
-            'amount' => 400000,
-            'payment_date' => '2026-11-29',
-            'payment_method_id' => $this->transferMethod->id,
-            'paid_by' => 'PT Partner Event',
-        ]);
-
-        // Admin changes obligation upward to Rp600.000 -> payment history stays, remaining = Rp200.000, status = Sebagian Dibayar
-        $service->saveAgreement($report, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 30,
-            'agreed_compensation_amount' => 600000,
-        ]);
-
-        $this->assertDatabaseHas('session_report_compensation_payments', ['id' => $payment->id, 'amount' => 400000]);
-        $evalUp = $service->evaluateReportPerformance($report->fresh());
-        $this->assertSame(600000, $evalUp['total_obligation']);
-        $this->assertSame(400000, $evalUp['total_paid']);
-        $this->assertSame(200000, $evalUp['remaining_amount']);
-        $this->assertFalse($evalUp['has_overpayment']);
-        $this->assertSame('Sebagian Dibayar', $evalUp['payment_status_label']);
-
-        // Admin changes obligation downward to Rp300.000 -> payment history stays, overpayment Rp100.000 detected!
-        $service->saveAgreement($report, $this->superAdmin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 20,
-            'agreed_compensation_amount' => 300000,
-        ]);
-
-        $this->assertDatabaseHas('session_report_compensation_payments', ['id' => $payment->id, 'amount' => 400000]);
-        $evalDown = $service->evaluateReportPerformance($report->fresh());
-        $this->assertSame(300000, $evalDown['total_obligation']);
-        $this->assertSame(400000, $evalDown['total_paid']);
-        $this->assertSame(0, $evalDown['remaining_amount']);
-        $this->assertTrue($evalDown['has_overpayment']);
-        $this->assertSame(100000, $evalDown['overpayment_amount']);
-
+        // Tampilan ringkasan Livewire memperlihatkan angka terpadu
         Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
-            ->assertSee('Kelebihan Pembayaran Terdeteksi')
-            ->assertSee('Rp 100.000');
-    }
+            ->assertSee('Rp 705.000')
+            ->assertSee('Rp 630.000')
+            ->assertSee('Rp 1.335.000')
+            ->assertSee('PT Pihak Kedua Jaya')
+            ->assertSee('Transfer');
 
-    public function test_skenario_11_dan_12_karyawan_dan_supervisor_hanya_read_only_dan_ditolak_di_backend(): void
-    {
-        $service = app(SessionCompensationService::class);
-        $report = $this->makeSharingProfitReport();
+        // 2. Super Admin juga bisa menambah pembayaran pada event berbeda
+        $reportSa = $this->makeSharingProfitReport([
+            'report_date' => now()->subDay()->toDateString(),
+            'event_note' => 'Expo 45 Sesi',
+        ], sessionCount: 45, cashAmount: 500000, qrisAmount: 500000);
+        app(SessionReportFinancialService::class)->record($reportSa);
 
-        $this->actingAs($this->admin);
-        $service->saveAgreement($report, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 20,
-            'agreed_compensation_amount' => 500000,
-            'agreement_notes' => 'Kesepakatan resmi.',
-        ]);
-        $payment = $service->recordPayment($report, $this->admin, [
-            'amount' => 200000,
-            'payment_date' => '2026-11-30',
-            'payment_method_id' => $this->transferMethod->id,
-            'paid_by' => 'Pihak Kedua',
-        ]);
-
-        // Skenario 11 (Karyawan own report) & Skenario 12 (Supervisor)
-        foreach ([$this->crew, $this->supervisor] as $readOnlyUser) {
-            $this->actingAs($readOnlyUser);
-
-            // Can view read-only
-            Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
-                ->assertSee('Informasi Ganti Rugi')
-                ->assertSee('Sebagian Dibayar')
-                ->assertSee('Kesepakatan resmi.')
-                ->assertDontSee('Atur Kesepakatan')
-                ->assertDontSee('Edit Kesepakatan')
-                ->assertDontSee('Catat Pembayaran Ganti Rugi')
-                ->assertDontSee('Koreksi')
-                ->call('openAgreementForm')
-                ->assertSet('showAgreementForm', false)
-                ->assertNotified('Akses ditolak')
-                ->call('openPaymentForm')
-                ->assertSet('showPaymentForm', false)
-                ->assertNotified('Akses ditolak')
-                ->call('openEditPayment', $payment->id)
-                ->assertSet('showPaymentForm', false)
-                ->assertNotified('Akses ditolak');
-
-            // Backend Service MUST reject all mutations with AuthorizationException
-            try {
-                $service->saveAgreement($report, $readOnlyUser, [
-                    'obligation_status' => SessionReportCompensation::OBLIGATION_NONE,
-                ]);
-                $this->fail('User non-admin seharusnya ditolak saat saveAgreement.');
-            } catch (AuthorizationException $e) {
-                $this->assertNotEmpty($e->getMessage());
-            }
-
-            try {
-                $service->recordPayment($report, $readOnlyUser, [
-                    'amount' => 100000,
-                    'payment_date' => '2026-11-30',
-                    'payment_method_id' => $this->transferMethod->id,
-                    'paid_by' => 'Hack',
-                ]);
-                $this->fail('User non-admin seharusnya ditolak saat recordPayment.');
-            } catch (AuthorizationException $e) {
-                $this->assertNotEmpty($e->getMessage());
-            }
-
-            try {
-                $service->correctPayment($payment, $readOnlyUser, [
-                    'amount' => 10000,
-                ]);
-                $this->fail('User non-admin seharusnya ditolak saat correctPayment.');
-            } catch (AuthorizationException $e) {
-                $this->assertNotEmpty($e->getMessage());
-            }
-        }
-
-        // Karyawan lain (bukan crew bertugas) tidak bisa melihat laporan ini
-        $this->actingAs($this->otherCrew);
-        Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
-            ->assertDontSee('Informasi Ganti Rugi');
-    }
-
-    public function test_skenario_13_admin_dan_superadmin_koreksi_pembayaran_dengan_audit_log_dan_tanpa_hapus_permanen(): void
-    {
-        $service = app(SessionCompensationService::class);
-        $report = $this->makeSharingProfitReport();
-
-        $this->actingAs($this->admin);
-        $service->saveAgreement($report, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 20,
-            'agreed_compensation_amount' => 500000,
-        ]);
-
-        $payment = $service->recordPayment($report, $this->admin, [
-            'amount' => 200000,
-            'payment_date' => '2026-11-29',
-            'payment_method_id' => $this->cashMethod->id,
-            'paid_by' => 'Pak Joko',
-            'notes' => 'Salah input metode',
-        ]);
-
-        // Superadmin corrects the payment
         $this->actingAs($this->superAdmin);
-        $corrected = $service->correctPayment($payment, $this->superAdmin, [
-            'amount' => 250000,
-            'payment_date' => '2026-11-30',
-            'payment_method_id' => $this->transferMethod->id,
-            'paid_by' => 'PT Partner Jaya (Pak Joko)',
-            'notes' => 'Dikoreksi sesuai mutasi transfer',
-            'correction_reason' => 'Nominal transfer sebenarnya Rp250.000',
-        ]);
+        Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $reportSa->id])
+            ->call('openPaymentForm')
+            ->set('paymentData.payment_date', now()->toDateString())
+            ->set('paymentData.amount', 250000)
+            ->set('paymentData.payment_method_id', $this->cashMethod->id)
+            ->set('paymentData.paid_by', 'Panitia Expo')
+            ->call('savePayment')
+            ->assertHasNoErrors();
 
-        $this->assertSame(250000, $corrected->amount);
-        $this->assertSame('Transfer', $corrected->payment_method_name);
-        $this->assertSame($this->superAdmin->karyawan_id, $corrected->updated_by);
-
-        // Audit log records before/after, admin, and timestamp
-        $correctionLog = SessionReportCompensationAuditLog::where('payment_id', $payment->id)
-            ->where('action', SessionReportCompensationAuditLog::ACTION_PAYMENT_CORRECTED)
-            ->firstOrFail();
-
-        $this->assertSame($this->superAdmin->karyawan_id, $correctionLog->user_id);
-        $this->assertNotNull($correctionLog->created_at);
-        $this->assertSame(200000, $correctionLog->old_data['amount']);
-        $this->assertSame('Cash', $correctionLog->old_data['payment_method_name']);
-        $this->assertSame(250000, $correctionLog->new_data['amount']);
-        $this->assertSame('Transfer', $correctionLog->new_data['payment_method_name']);
-
-        // Financial transaction updated to match corrected amount (no duplicate transaction!)
-        $this->assertSame(1, FinancialTransaction::where('source_type', SessionCompensationFinancialService::SOURCE)->count());
-        $this->assertSame(250000, $corrected->financialTransaction->amount);
-
-        // Voiding keeps payment record & soft-deletes financial transaction; forceDelete is blocked
-        $voided = $service->correctPayment($corrected, $this->superAdmin, [
-            'status' => SessionReportCompensationPayment::STATUS_VOID,
-            'void_reason' => 'Transaksi gagal kliring',
-        ]);
-        $this->assertTrue($voided->isVoid());
-        $this->assertDatabaseHas('session_report_compensation_payments', ['id' => $voided->id, 'status' => 'void']);
-        $this->assertSoftDeleted('financial_transactions', ['id' => $voided->financial_transaction_id]);
-
-        $summaryAfterVoid = $service->evaluateReportPerformance($report->fresh());
-        $this->assertSame(0, $summaryAfterVoid['total_paid']);
-        $this->assertSame(500000, $summaryAfterVoid['remaining_amount']);
-        $this->assertSame('Belum Dibayar', $summaryAfterVoid['payment_status_label']);
-
-        $this->expectException(RuntimeException::class);
-        $voided->forceDelete();
+        $this->assertSame(1250000, $reportSa->fresh()->totalEventRevenue());
     }
 
-    public function test_skenario_14_validasi_nominal_negatif_kelebihan_pembayaran_dan_anti_duplikasi(): void
+    public function test_skenario_3_pembayaran_ganti_rugi_bertahap_terakumulasi_dalam_satu_pendapatan_event(): void
     {
-        $this->actingAs($this->admin);
-        $service = app(SessionCompensationService::class);
-        $report = $this->makeSharingProfitReport();
-
-        $service->saveAgreement($report, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 20,
-            'agreed_compensation_amount' => 500000,
-        ]);
-
-        // 1. Negative / zero / empty amount rejected
-        foreach ([null, '', 0, -50000] as $badAmount) {
-            try {
-                $service->recordPayment($report, $this->admin, [
-                    'amount' => $badAmount,
-                    'payment_date' => '2026-11-30',
-                    'payment_method_id' => $this->transferMethod->id,
-                    'paid_by' => 'Pihak Kedua',
-                ]);
-                $this->fail('Nominal tidak valid seharusnya ditolak: ' . var_export($badAmount, true));
-            } catch (ValidationException $e) {
-                $this->assertArrayHasKey('amount', $e->errors());
-            }
-        }
-
-        // 2. Duplicate submission with same idempotency_key blocked
-        $token = 'dup-check-uuid-001';
-        $service->recordPayment($report, $this->admin, [
-            'amount' => 300000,
-            'payment_date' => '2026-11-30',
-            'payment_method_id' => $this->transferMethod->id,
-            'paid_by' => 'Pihak Kedua',
-            'idempotency_key' => $token,
-        ]);
-
-        try {
-            $service->recordPayment($report, $this->admin, [
-                'amount' => 300000,
-                'payment_date' => '2026-11-30',
-                'payment_method_id' => $this->transferMethod->id,
-                'paid_by' => 'Pihak Kedua',
-                'idempotency_key' => $token,
-            ]);
-            $this->fail('Pengiriman ganda dengan idempotency_key yang sama harus ditolak.');
-        } catch (ValidationException $e) {
-            $this->assertArrayHasKey('idempotency_key', $e->errors());
-        }
-
-        // 3. Overpayment exceeding remaining Rp200.000 blocked without special confirmation
-        try {
-            $service->recordPayment($report, $this->admin, [
-                'amount' => 250000,
-                'payment_date' => '2026-11-30',
-                'payment_method_id' => $this->transferMethod->id,
-                'paid_by' => 'Pihak Kedua',
-                'confirm_overpayment' => false,
-            ]);
-            $this->fail('Pembayaran melebihi sisa kewajiban tanpa konfirmasi harus ditolak.');
-        } catch (ValidationException $e) {
-            $this->assertArrayHasKey('amount', $e->errors());
-        }
-
-        // 4. Overpayment allowed with explicit confirmation
-        $overpayment = $service->recordPayment($report, $this->admin, [
-            'amount' => 250000,
-            'payment_date' => '2026-11-30',
-            'payment_method_id' => $this->transferMethod->id,
-            'paid_by' => 'Pihak Kedua',
-            'confirm_overpayment' => true,
-        ]);
-        $this->assertSame(250000, $overpayment->amount);
-
-        // 5. Re-syncing financial transaction does not create duplicates
-        $financialService = app(SessionCompensationFinancialService::class);
-        $financialService->syncPayment($overpayment, $this->admin);
-        $financialService->syncPayment($overpayment, $this->admin);
-        $this->assertSame(
-            2,
-            FinancialTransaction::where('source_type', SessionCompensationFinancialService::SOURCE)->count()
-        );
-    }
-
-    public function test_skenario_15_ganti_rugi_terpisah_dari_omzet_operasional_qris_dan_sharing_profit(): void
-    {
-        MailNotification::fake();
-
-        $this->actingAs($this->supervisor);
         $report = $this->makeSharingProfitReport([
+            'event_note' => 'Festival Musik Bertahap',
+        ], sessionCount: 25, cashAmount: 305000, qrisAmount: 400000);
+
+        app(SessionReportFinancialService::class)->record($report);
+        $baseTx = $this->findReportTransaction($report);
+        $this->assertNotNull($baseTx);
+
+        $service = app(SessionCompensationService::class);
+
+        // Tahap 1: Rp 300.000
+        $p1 = $service->recordPayment($report, $this->admin, [
+            'amount' => 300000,
+            'payment_date' => $report->report_date->format('Y-m-d'),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Event Organizer A',
+            'notes' => 'Termin 1',
+            'idempotency_key' => 'termin-1-key',
+        ]);
+
+        // Retry dengan idempotency_key yang sama ditolak agar tidak terjadi duplikasi
+        try {
+            $service->recordPayment($report->fresh(), $this->admin, [
+                'amount' => 300000,
+                'payment_date' => $report->report_date->format('Y-m-d'),
+                'payment_method_id' => $this->transferMethod->id,
+                'paid_by' => 'Event Organizer A',
+                'notes' => 'Termin 1',
+                'idempotency_key' => 'termin-1-key',
+            ]);
+            $this->fail('Pengiriman ulang dengan idempotency_key yang sama harus ditolak.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('ganda', strtolower($e->getMessage()));
+        }
+
+        $this->assertSame(1005000, (int) $baseTx->fresh()->amount);
+
+        // Tahap 2: Rp 330.000
+        $p2 = $service->recordPayment($report->fresh(), $this->superAdmin, [
+            'amount' => 330000,
+            'payment_date' => $report->report_date->copy()->addDay()->format('Y-m-d'),
+            'payment_method_id' => $this->cashMethod->id,
+            'paid_by' => 'Event Organizer A',
+            'notes' => 'Termin 2 pelunasan',
+        ]);
+
+        $this->assertNotSame($p1->id, $p2->id);
+
+        $report->refresh();
+        $this->assertSame(630000, $report->validCompensationAmount());
+        $this->assertSame(1335000, $report->totalEventRevenue());
+
+        // Tetap hanya 1 transaksi pendapatan event
+        $txs = FinancialTransaction::all();
+        $this->assertCount(1, $txs);
+        $eventTx = $txs->first();
+        $this->assertSame($baseTx->id, $eventTx->id);
+        $this->assertSame(1335000, (int) $eventTx->amount);
+        $this->assertStringContainsString('Termasuk Ganti Rugi (Rp 630.000)', (string) $eventTx->description);
+        $this->assertSame($eventTx->id, $p1->fresh()->financial_transaction_id);
+        $this->assertSame($eventTx->id, $p2->fresh()->financial_transaction_id);
+
+        $summary = $service->eventRevenueSummary($report);
+        $this->assertSame(705000, $summary['booth_revenue']);
+        $this->assertSame(630000, $summary['total_compensation']);
+        $this->assertSame(1335000, $summary['total_event_revenue']);
+        $this->assertSame(2, $summary['valid_payment_count']);
+    }
+
+    public function test_skenario_4_koreksi_dan_void_pembayaran_menjaga_audit_dan_sinkron_ke_pendapatan_event(): void
+    {
+        $report = $this->makeSharingProfitReport([
+            'event_note' => 'Event Koreksi Pembayaran',
+        ], sessionCount: 20, cashAmount: 305000, qrisAmount: 400000);
+
+        app(SessionReportFinancialService::class)->record($report);
+        $baseTx = $this->findReportTransaction($report);
+        $this->assertNotNull($baseTx);
+
+        $service = app(SessionCompensationService::class);
+
+        $p1 = $service->recordPayment($report, $this->admin, [
+            'amount' => 300000,
+            'payment_date' => $report->report_date->format('Y-m-d'),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Mitra ABC',
+            'notes' => 'Transfer awal',
+        ]);
+        $p2 = $service->recordPayment($report->fresh(), $this->admin, [
+            'amount' => 330000,
+            'payment_date' => $report->report_date->format('Y-m-d'),
+            'payment_method_id' => $this->cashMethod->id,
+            'paid_by' => 'Mitra ABC',
+            'notes' => 'Input ganda tidak sengaja',
+        ]);
+
+        $this->assertSame(1335000, (int) $baseTx->fresh()->amount);
+
+        // 1. Koreksi nominal p1 via UI Livewire (300.000 -> 250.000)
+        $this->actingAs($this->admin);
+        Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
+            ->call('openEditPayment', $p1->id)
+            ->set('paymentData.amount', 250000)
+            ->set('paymentData.correction_reason', 'Diskon kesepakatan final')
+            ->call('savePayment')
+            ->assertHasNoErrors();
+
+        $this->assertSame(250000, (int) $p1->fresh()->amount);
+        $this->assertSame(580000, $report->fresh()->validCompensationAmount());
+        $this->assertSame(1285000, (int) $baseTx->fresh()->amount);
+
+        // 2. Void p2 via UI Livewire -> riwayat tetap tersimpan sebagai Dibatalkan
+        Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
+            ->call('openEditPayment', $p2->id)
+            ->set('paymentData.status', SessionReportCompensationPayment::STATUS_VOID)
+            ->set('paymentData.void_reason', 'Salah input nominal ganda')
+            ->call('savePayment')
+            ->assertHasNoErrors();
+
+        $p2->refresh();
+        $this->assertSame(SessionReportCompensationPayment::STATUS_VOID, $p2->status);
+        $this->assertSame('Salah input nominal ganda', $p2->void_reason);
+        $this->assertSame(250000, $report->fresh()->validCompensationAmount());
+        $this->assertSame(955000, (int) $baseTx->fresh()->amount);
+        $this->assertStringContainsString('Termasuk Ganti Rugi (Rp 250.000)', (string) $baseTx->fresh()->description);
+
+        // Force-delete permanen ditolak model agar jejak histori tidak hilang
+        try {
+            $p2->forceDelete();
+            $this->fail('Force delete pembayaran ganti rugi harus ditolak.');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('histori', strtolower($e->getMessage()));
+        }
+
+        // 3. Void p1 -> total ganti rugi menjadi 0, transaksi kembali ke Booth saja (Rp 705.000)
+        $service->correctPayment($p1->fresh(), $this->superAdmin, [
+            'status' => SessionReportCompensationPayment::STATUS_VOID,
+            'void_reason' => 'Pembayaran dibatalkan pihak kedua',
+            'correction_reason' => 'Cancel invoice event',
+        ]);
+
+        $this->assertSame(0, $report->fresh()->validCompensationAmount());
+        $this->assertSame(705000, $report->fresh()->totalEventRevenue());
+        $this->assertSame(705000, (int) $baseTx->fresh()->amount);
+        $this->assertStringNotContainsString('Termasuk Ganti Rugi', (string) $baseTx->fresh()->description);
+
+        // Audit log mencatat seluruh aksi secara lengkap
+        $actions = SessionReportCompensationAuditLog::where('session_report_id', $report->id)->pluck('action')->all();
+        $this->assertContains(SessionReportCompensationAuditLog::ACTION_PAYMENT_RECORDED, $actions);
+        $this->assertContains(SessionReportCompensationAuditLog::ACTION_PAYMENT_CORRECTED, $actions);
+        $this->assertContains(SessionReportCompensationAuditLog::ACTION_PAYMENT_VOIDED, $actions);
+    }
+
+    public function test_skenario_5_banyak_transaksi_sesi_dan_upgrade_metode_tunggal_serta_detail_rekap(): void
+    {
+        // Case A: Satu rekap Express Sharing Profit dengan beberapa transaksi sesi Cash + QRIS = Rp 705.000
+        $report = SessionReport::create([
+            'report_number' => 'SR-ESP-MULTI',
             'report_date' => now()->toDateString(),
             'event_date' => now()->toDateString(),
-            'event_note' => 'Event Sharing Profit Terpisah',
+            'event_note' => 'Multi Session Booth Event',
+            'status' => SessionReport::STATUS_APPROVED,
+            'cabang_id' => $this->cabangSharingProfit->cabang_id,
+            'total_sessions' => 24,
+            'total_transactions' => 18,
+            'total_cash_amount' => 305000,
+            'total_cash_sessions' => 10,
+            'total_cash_transactions' => 8,
+            'total_qris_amount' => 400000,
+            'total_qris_sessions' => 14,
+            'total_qris_transactions' => 10,
+            'grand_total_amount' => 705000,
+            'bonus_amount' => 0,
+            'validation_status' => 'VALID',
+            'submitted_by' => $this->crew->karyawan_id,
+            'approved_by' => $this->supervisor->karyawan_id,
+            'approved_at' => now(),
+        ]);
+        $report->crews()->attach([$this->crew->karyawan_id]);
+
+        SessionTransaction::create(['session_report_id' => $report->id, 'payment_method' => 'CASH', 'session_count' => 5, 'amount' => 150000]);
+        SessionTransaction::create(['session_report_id' => $report->id, 'payment_method' => 'CASH', 'session_count' => 5, 'amount' => 155000]);
+        SessionTransaction::create(['session_report_id' => $report->id, 'payment_method' => 'QRIS', 'session_count' => 7, 'amount' => 200000]);
+        SessionTransaction::create(['session_report_id' => $report->id, 'payment_method' => 'QRIS', 'session_count' => 7, 'amount' => 200000]);
+
+        app(SessionReportFinancialService::class)->record($report->fresh());
+        $eventTx = $this->findReportTransaction($report);
+        $this->assertNotNull($eventTx);
+
+        app(SessionCompensationService::class)->recordPayment($report->fresh(), $this->admin, [
+            'amount' => 630000,
+            'payment_date' => $report->report_date->format('Y-m-d'),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Partner Multi',
+        ]);
+
+        $eventTx->refresh();
+        $this->assertSame(1335000, (int) $eventTx->amount);
+        $this->assertCount(1, FinancialTransaction::where('source_id', (string) $report->id)->get());
+
+        // Modal rincian ExpressRekapService harus memuat Tunai (305k), QRIS (400k), dan Ganti Rugi (630k) => total 1.335.000
+        $rekapService = app(ExpressRekapService::class);
+        $this->assertTrue($rekapService->isConsolidated($eventTx));
+        $detail = $rekapService->detailRows($eventTx);
+        $this->assertSame(1335000, $detail['total']);
+        $this->assertSame(1335000, (int) collect($detail['rows'])->sum('amount'));
+        $labels = collect($detail['rows'])->pluck('method')->implode(' | ');
+        $this->assertStringContainsString('Tunai', $labels);
+        $this->assertStringContainsString('QRIS', $labels);
+        $this->assertStringContainsString('Ganti Rugi', $labels);
+
+        // Case B: Event awalnya hanya QRIS (source_id = "{id}-QRIS"), saat ditambah ganti rugi otomatis upgrade in-place menjadi konsolidasi
+        $qrisOnlyReport = $this->makeSharingProfitReport([
+            'event_note' => 'QRIS Only Upgraded',
+        ], sessionCount: 15, cashAmount: 0, qrisAmount: 450000);
+
+        app(SessionReportFinancialService::class)->record($qrisOnlyReport);
+        $singleMethodTx = $this->findReportTransaction($qrisOnlyReport);
+        $this->assertNotNull($singleMethodTx);
+        $this->assertSame($qrisOnlyReport->id . '-QRIS', $singleMethodTx->source_id);
+        $this->assertSame(450000, (int) $singleMethodTx->amount);
+
+        app(SessionCompensationService::class)->recordPayment($qrisOnlyReport->fresh(), $this->admin, [
+            'amount' => 200000,
+            'payment_date' => $qrisOnlyReport->report_date->format('Y-m-d'),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Mitra QRIS Only',
+        ]);
+
+        $singleMethodTx->refresh();
+        $this->assertSame((string) $qrisOnlyReport->id, $singleMethodTx->source_id);
+        $this->assertNull($singleMethodTx->payment_method_id);
+        $this->assertSame(650000, (int) $singleMethodTx->amount);
+        $this->assertSame(1, FinancialTransaction::where('source_id', 'like', $qrisOnlyReport->id . '%')->count());
+
+        // Case C: Pembayaran ganti rugi dicatat saat report masih WAITING_APPROVAL, baru masuk transaksi keuangan saat Approved
+        MailNotification::fake();
+        $pendingReport = $this->makeSharingProfitReport([
             'status' => SessionReport::STATUS_WAITING_APPROVAL,
-            'approved_by' => null,
-            'approved_at' => null,
-        ], sessionCount: 15, cashAmount: 300000, qrisAmount: 450000);
+            'event_note' => 'Event Pre Approval',
+        ], sessionCount: 10, cashAmount: 200000, qrisAmount: 300000);
 
-        app(PricingService::class)->recalculateReport($report);
-        app(SessionWorkflowService::class)->approve($report, $this->supervisor);
-        $report->refresh();
-
-        $originalQris = $report->total_qris_amount;
-        $originalCash = $report->total_cash_amount;
-        $originalGrandTotal = $report->grand_total_amount;
-
-        // ExpressEvent synced from operational report
-        $expressEvent = ExpressEvent::where('event_name', 'Event Sharing Profit Terpisah')->first();
-        if (! $expressEvent) {
-            $expressEvent = app(ExpressEventSyncService::class)->syncSingleReport($report, $this->admin);
-        }
-        $this->assertNotNull($expressEvent);
-        $originalEventRevenue = $expressEvent->effective_revenue;
-
-        // Admin records compensation agreement and QRIS payment of Rp500.000
-        $this->actingAs($this->admin);
-        $qrisMethod = FinancialPaymentMethod::firstOrCreate(['name' => 'QRIS'], ['is_active' => true]);
-
-        $compService = app(SessionCompensationService::class);
-        $compService->saveAgreement($report, $this->admin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 25,
-            'agreed_compensation_amount' => 500000,
+        $prePayment = app(SessionCompensationService::class)->recordPayment($pendingReport, $this->admin, [
+            'amount' => 150000,
+            'payment_date' => $pendingReport->report_date->format('Y-m-d'),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Mitra Pre-Approval',
         ]);
-        $payment = $compService->recordPayment($report, $this->admin, [
+        $this->assertNull($prePayment->financial_transaction_id);
+        $this->assertSame(0, FinancialTransaction::where('source_id', (string) $pendingReport->id)->count());
+
+        app(SessionWorkflowService::class)->approve($pendingReport, $this->supervisor);
+        $approvedTx = FinancialTransaction::where('source_type', 'session_report')
+            ->where('source_id', (string) $pendingReport->id)
+            ->first();
+        $this->assertNotNull($approvedTx);
+        $this->assertSame(650000, (int) $approvedTx->amount);
+        $this->assertStringContainsString('Termasuk Ganti Rugi (Rp 150.000)', (string) $approvedTx->description);
+        $this->assertSame($approvedTx->id, $prePayment->fresh()->financial_transaction_id);
+
+        // Case D: Pendapatan Booth Rp 0 namun ada ganti rugi Rp 500.000 pada event Approved tetap menghasilkan 1 transaksi event
+        $zeroBoothReport = $this->makeSharingProfitReport([
+            'event_note' => 'Zero Booth Compensated',
+        ], sessionCount: 0, cashAmount: 0, qrisAmount: 0);
+        $this->assertSame(0, app(SessionReportFinancialService::class)->record($zeroBoothReport));
+
+        app(SessionCompensationService::class)->recordPayment($zeroBoothReport->fresh(), $this->admin, [
             'amount' => 500000,
-            'payment_date' => now()->toDateString(),
-            'payment_method_id' => $qrisMethod->id,
-            'paid_by' => 'Event Partner',
+            'payment_date' => $zeroBoothReport->report_date->format('Y-m-d'),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Mitra Zero Booth',
         ]);
 
-        // 1. SessionReport operational totals (QRIS, Cash, Grand Total) MUST remain completely unchanged
-        $report->refresh();
-        $this->assertSame($originalQris, $report->total_qris_amount);
-        $this->assertSame($originalCash, $report->total_cash_amount);
-        $this->assertSame($originalGrandTotal, $report->grand_total_amount);
-
-        // 2. ExpressEvent sharing profit allocation revenue MUST remain completely unchanged
-        $expressEvent->refresh();
-        $this->assertSame($originalEventRevenue, $expressEvent->effective_revenue);
-
-        // 3. FinancialTransaction uses separate category 'Pendapatan Ganti Rugi' (NOT 'Pendapatan Booth')
-        $compTrx = $payment->financialTransaction;
-        $this->assertNotNull($compTrx);
-        $this->assertSame(SessionCompensationFinancialService::CATEGORY_NAME, $compTrx->category?->name);
-        $this->assertNull($compTrx->parent_category_id);
-        $this->assertSame(SessionCompensationFinancialService::SOURCE, $compTrx->source_type);
-
-        // 4. Dashboard, SessionOverviewWidget, and RekapPerbulanService boothIncome MUST NOT include ganti rugi!
-        $this->assertSame(
-            $originalGrandTotal,
-            (int) FinancialTransaction::query()->boothIncome()->sum('amount')
-        );
-
-        $rekapService = app(RekapPerbulanService::class);
-        $rekapData = $rekapService->getReportData((int) now()->year, (int) now()->month);
-        $this->assertSame($originalGrandTotal, $rekapData['booth_table']['rows']['Express']['income']);
-
-        $widget = new SessionOverviewWidget();
-        $widget->filter = 'this_month';
-        $widgetData = $widget->getViewData();
-        $this->assertSame($originalGrandTotal, $widgetData['grandTotalRevenue']);
-        $this->assertSame($originalQris, $widgetData['qrisRevenue']);
-        $this->assertSame($originalCash, $widgetData['cashRevenue']);
-
-        $dashboardMetrics = app(Dashboard::class)->getDashboardMetrics();
-        $this->assertSame($originalGrandTotal, $dashboardMetrics['revenue']);
-        $this->assertSame($originalQris, $dashboardMetrics['qris_revenue']);
-
-        // 5. Laporan Laba Rugi separates Pendapatan Ganti Rugi from Express operational revenue
-        $labaRugi = app(KeuanganService::class)->labaRugiReport(now()->startOfMonth(), now()->endOfMonth());
-        $this->assertSame($originalGrandTotal, $labaRugi['pendapatan']['rows']['Express']);
-        $this->assertSame(500000, $labaRugi['pendapatan']['rows']['Pendapatan Ganti Rugi']);
-        $this->assertSame($originalGrandTotal + 500000, $labaRugi['pendapatan']['total']);
+        $zeroBoothTx = FinancialTransaction::where('source_type', 'session_report')
+            ->where('source_id', (string) $zeroBoothReport->id)
+            ->first();
+        $this->assertNotNull($zeroBoothTx);
+        $this->assertSame(500000, (int) $zeroBoothTx->amount);
     }
 
-    public function test_koreksi_pembayaran_dan_audit_log_melalui_livewire_ui(): void
+    public function test_skenario_6_sinkronisasi_lengkap_ke_jurnal_umum_export_pdf_laba_rugi_rekap_perbulan_dashboard_dan_express_event(): void
     {
+        $reportDate = now()->startOfMonth()->addDays(4);
+
+        $report = $this->makeSharingProfitReport([
+            'report_date' => $reportDate->toDateString(),
+            'event_date' => $reportDate->toDateString(),
+            'event_note' => 'Grand Wedding Surabaya',
+        ], sessionCount: 15, cashAmount: 305000, qrisAmount: 400000);
+
+        app(SessionReportFinancialService::class)->record($report);
+
+        // Hubungkan ke ExpressEvent sebelum pembayaran ganti rugi
+        $expressEvent = ExpressEvent::create([
+            'event_name' => 'Grand Wedding Surabaya',
+            'operational_type' => ExpressEvent::TYPE_SHARING_PROFIT,
+            'start_date' => $reportDate->toDateString(),
+            'end_date' => $reportDate->toDateString(),
+            'reconciliation_status' => ExpressEvent::RECON_FULLY_ALLOCATED,
+            'hpp_status' => ExpressEvent::HPP_PENDING,
+        ]);
+        $recap = ExpressEventRecap::create([
+            'express_event_id' => $expressEvent->id,
+            'session_report_id' => $report->id,
+            'status' => ExpressEventRecap::STATUS_ACTIVE,
+        ]);
+        ExpressEventRecapAllocation::create([
+            'express_event_recap_id' => $recap->id,
+            'allocated_sessions' => 15,
+            'allocated_sheets' => 30,
+            'allocated_revenue' => 705000,
+        ]);
+
+        // Admin menambahkan pembayaran ganti rugi Rp 630.000
+        app(SessionCompensationService::class)->recordPayment($report->fresh(), $this->admin, [
+            'amount' => 630000,
+            'payment_date' => $reportDate->toDateString(),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Wedding Organizer Surabaya',
+            'notes' => 'Kompensasi minimum partner',
+        ]);
+
+        // 1. Transaksi Keuangan: hanya 1 transaksi Rp 1.335.000
+        $this->assertSame(1, FinancialTransaction::count());
+        $eventTx = FinancialTransaction::firstOrFail();
+        $this->assertSame(1335000, (int) $eventTx->amount);
+        $this->assertStringContainsString('Termasuk Ganti Rugi (Rp 630.000)', (string) $eventTx->description);
+
+        // 2. Jurnal Umum (KeuanganService + KeuanganReport Livewire + Export CSV)
+        $keuanganService = app(KeuanganService::class);
+        $summary = $keuanganService->summary($reportDate->copy()->startOfMonth(), $reportDate->copy()->endOfMonth());
+        $this->assertSame(1335000, $summary['income']);
+        $this->assertSame(0, $summary['expense']);
+        $this->assertSame(1335000, $summary['balance']);
+
         $this->actingAs($this->superAdmin);
+        $livewireReport = Livewire::test(KeuanganReport::class)
+            ->set('data.periode', KeuanganService::PRESET_THIS_MONTH);
+
+        $reportData = $livewireReport->instance()->reportData();
+        $this->assertSame(1335000, $reportData['summary']['income']);
+
+        $csvCall = $livewireReport->callAction('export');
+        $csvCall->assertFileDownloaded();
+        $rawDownload = (string) ($csvCall->effects['download']['content'] ?? '');
+        $decodedCsv = base64_decode($rawDownload, true);
+        $csvContent = ($decodedCsv !== false && str_contains($decodedCsv, 'Tanggal,Jenis,Akun'))
+            ? $decodedCsv
+            : $rawDownload;
+        $this->assertStringContainsString('Rp 1.335.000', $csvContent);
+        $this->assertStringContainsString('Termasuk Ganti Rugi', $csvContent);
+        $this->assertStringNotContainsString(SessionCompensationFinancialService::CATEGORY_NAME, $csvContent);
+
+        // 3. Laporan Laba Rugi (service & PDF controller)
+        $labaRugi = $keuanganService->labaRugiReport($reportDate->copy()->startOfMonth(), $reportDate->copy()->endOfMonth());
+        $this->assertSame(1335000, $labaRugi['pendapatan']['total']);
+        $this->assertSame(1335000, $labaRugi['ringkasan']['laba_rugi']);
+        $this->assertSame(1335000, $labaRugi['pendapatan']['rows']['Express'] ?? 0);
+        $this->assertArrayNotHasKey(SessionCompensationFinancialService::CATEGORY_NAME, $labaRugi['pendapatan']['rows']);
+
+        $pdfDetail = $this->get(route('keuangan.laporan.cetak', [
+            'format' => 'detail',
+            'periode' => KeuanganService::PRESET_THIS_MONTH,
+        ]));
+        $pdfDetail->assertOk();
+
+        $pdfLabaRugi = $this->get(route('keuangan.laporan.cetak', [
+            'format' => 'laba_rugi',
+            'periode' => KeuanganService::PRESET_THIS_MONTH,
+        ]));
+        $pdfLabaRugi->assertOk();
+
+        // 4. Rekap Perbulan
+        $rekapData = app(RekapPerbulanService::class)->getReportData((int) $reportDate->year, (int) $reportDate->month);
+        $expressBoothIncome = (int) $rekapData['booth_table']['rows'][RekapPerbulanService::BOOTH_EXPRESS]['income'];
+        $this->assertSame(1335000, $expressBoothIncome);
+
+        $expressEventRow = collect($rekapData['express_events_data']['events'])
+            ->firstWhere('id', $expressEvent->id);
+        $this->assertNotNull($expressEventRow);
+        $this->assertSame(1335000, (int) $expressEventRow['revenue']);
+
+        // 5. ExpressEvent HPP & Revenue ter-rekonsiliasi otomatis menjadi 1.335.000 (tidak 705.000 lagi)
+        $this->assertSame(1335000, (int) $expressEvent->fresh()->effective_revenue);
+        $this->assertSame(1335000, (int) $recap->fresh()->source_revenue);
+        $this->assertSame(1335000, (int) $recap->fresh()->event_allocated_revenue);
+
+        // 6. Dashboard & SessionOverviewWidget tetap sehat dan menampilkan total terpadu
+        Livewire::test(Dashboard::class)
+            ->assertOk()
+            ->assertSee('1.335.000');
+
+        Livewire::test(SessionOverviewWidget::class)
+            ->assertOk()
+            ->assertSee('1.335.000');
+
+        // 7. Menghapus SessionReport membersihkan transaksi terpadu di Transaksi Keuangan
+        $report->delete();
+        $this->assertSame(0, FinancialTransaction::count());
+    }
+
+    public function test_otorisasi_dan_validasi_ganti_rugi_per_role(): void
+    {
         $report = $this->makeSharingProfitReport();
-
         $service = app(SessionCompensationService::class);
-        $service->saveAgreement($report, $this->superAdmin, [
-            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
-            'min_sessions' => 20,
-            'agreed_compensation_amount' => 500000,
-        ]);
-        $payment = $service->recordPayment($report, $this->superAdmin, [
-            'amount' => 200000,
-            'payment_date' => '2026-11-28',
-            'payment_method_id' => $this->cashMethod->id,
-            'paid_by' => 'Panitia Event A',
-            'notes' => 'Catatan awal',
+        $payment = $service->recordPayment($report, $this->admin, [
+            'amount' => 250000,
+            'payment_date' => $report->report_date->format('Y-m-d'),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Partner Resmi',
         ]);
 
+        // 1. Supervisor & Crew yang ditugaskan hanya read-only di panel dan ditolak backend
+        foreach ([$this->supervisor, $this->crew] as $readOnlyUser) {
+            $this->actingAs($readOnlyUser);
+
+            Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
+                ->assertSee('Rp 250.000')
+                ->assertDontSee('Tambah Pembayaran')
+                ->assertDontSee('Koreksi')
+                ->call('openPaymentForm')
+                ->assertNotified('Akses ditolak')
+                ->call('openEditPayment', $payment->id)
+                ->assertNotified('Akses ditolak');
+
+            try {
+                $service->recordPayment($report->fresh(), $readOnlyUser, [
+                    'amount' => 100000,
+                    'payment_date' => now()->toDateString(),
+                    'payment_method_id' => $this->cashMethod->id,
+                    'paid_by' => 'Test',
+                ]);
+                $this->fail('User non-Admin tidak boleh mencatat pembayaran.');
+            } catch (AuthorizationException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+
+            try {
+                $service->correctPayment($payment->fresh(), $readOnlyUser, [
+                    'amount' => 100000,
+                    'correction_reason' => 'Unauthorized',
+                ]);
+                $this->fail('User non-Admin tidak boleh mengoreksi pembayaran.');
+            } catch (AuthorizationException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
+
+        // 2. Crew lain yang tidak ditugaskan ditolak total
+        $this->actingAs($this->otherCrew);
         Livewire::test(SessionReportCompensationPanel::class, ['reportId' => $report->id])
-            ->call('openEditPayment', $payment->id)
-            ->assertSet('editingPaymentId', $payment->id)
-            ->fillForm([
-                'amount' => 300000,
-                'payment_date' => '2026-11-29',
-                'payment_method_id' => $this->transferMethod->id,
-                'paid_by' => 'Panitia Event A (Verified)',
-                'notes' => 'Nominal disesuaikan sesuai bukti transfer',
-                'correction_reason' => 'Revisi nominal termin 1',
-            ], 'paymentForm')
-            ->call('savePayment')
-            ->assertHasNoFormErrors([], 'paymentForm')
-            ->assertSee('Sebagian Dibayar')
-            ->assertSee('Panitia Event A (Verified)')
-            ->assertSee('Rp 300.000')
-            ->call('toggleAuditLogs')
-            ->assertSee('Audit Log Perubahan Ganti Rugi')
-            ->assertSee('Pembayaran Dikoreksi')
-            ->assertSee('Revisi nominal termin 1');
+            ->assertDontSee('Pembayaran Ganti Rugi');
 
-        $this->assertSame(300000, $payment->fresh()->amount);
+        try {
+            $service->recordPayment($report->fresh(), $this->otherCrew, [
+                'amount' => 100000,
+                'payment_date' => now()->toDateString(),
+                'payment_method_id' => $this->cashMethod->id,
+                'paid_by' => 'Test',
+            ]);
+            $this->fail('Crew yang tidak ditugaskan harus ditolak.');
+        } catch (AuthorizationException $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
+
+        // 3. Validasi input nominal <= 0 & alasan pembatalan kosong
+        $this->expectException(ValidationException::class);
+        $service->recordPayment($report->fresh(), $this->admin, [
+            'amount' => 0,
+            'payment_date' => now()->toDateString(),
+            'payment_method_id' => $this->transferMethod->id,
+            'paid_by' => 'Partner Resmi',
+        ]);
+    }
+
+    public function test_migrasi_data_ganti_rugi_lama_bersifat_idempoten_dan_tanpa_duplikasi(): void
+    {
+        $eventDate = now()->startOfMonth()->addDays(6);
+
+        $report = $this->makeSharingProfitReport([
+            'report_date' => $eventDate->toDateString(),
+            'event_date' => $eventDate->toDateString(),
+            'event_note' => 'Legacy Event Migration',
+        ], sessionCount: 15, cashAmount: 300000, qrisAmount: 450000);
+
+        $expressEvent = ExpressEvent::create([
+            'event_name' => 'Legacy Event Migration',
+            'operational_type' => ExpressEvent::TYPE_SHARING_PROFIT,
+            'start_date' => $eventDate->toDateString(),
+            'end_date' => $eventDate->toDateString(),
+            'reconciliation_status' => ExpressEvent::RECON_FULLY_ALLOCATED,
+            'hpp_status' => ExpressEvent::HPP_PENDING,
+        ]);
+        $recap = ExpressEventRecap::create([
+            'express_event_id' => $expressEvent->id,
+            'session_report_id' => $report->id,
+            'status' => ExpressEventRecap::STATUS_ACTIVE,
+        ]);
+        ExpressEventRecapAllocation::create([
+            'express_event_recap_id' => $recap->id,
+            'allocated_sessions' => 15,
+            'allocated_sheets' => 30,
+            'allocated_revenue' => 750000,
+        ]);
+
+        // Simulasikan data lama: parent compensation + payments + 1 transaksi booth + 2 transaksi Pendapatan Ganti Rugi terpisah
+        $expressAccount = FinancialAccount::where('name', 'Photomate Express')->firstOrFail();
+        $parentIncome = FinancialParentCategory::where('name', FinancialParentCategory::NAME_INCOME)->firstOrFail();
+        $boothCat = FinancialCategory::where('name', SessionReportFinancialService::CATEGORY_NAME)->firstOrFail();
+        $legacyCompCat = FinancialCategory::create([
+            'name' => SessionCompensationFinancialService::CATEGORY_NAME,
+            'transaction_type' => FinancialCategory::TYPE_INCOME,
+            'parent_category_id' => $parentIncome->id,
+            'is_active' => true,
+        ]);
+
+        $oldEventTx = FinancialTransaction::create([
+            'transaction_date' => $eventDate->toDateString(),
+            'transaction_type' => FinancialTransaction::TYPE_INCOME,
+            'account_id' => $expressAccount->id,
+            'parent_category_id' => $parentIncome->id,
+            'category_id' => $boothCat->id,
+            'payment_method_id' => null,
+            'cabang_id' => $this->cabangSharingProfit->cabang_id,
+            'description' => 'Rekap Sesi #Legacy Event Migration (Express Sharing Profit)',
+            'amount' => 750000,
+            'source_type' => 'session_report',
+            'source_id' => (string) $report->id,
+            'recorded_by' => $this->supervisor->karyawan_id,
+            'submitted_by' => $this->crew->karyawan_id,
+        ]);
+
+        $compensation = SessionReportCompensation::create([
+            'session_report_id' => $report->id,
+            'obligation_status' => SessionReportCompensation::OBLIGATION_HAS,
+            'min_sessions' => 40,
+            'agreed_compensation_amount' => 500000,
+            'created_by' => $this->admin->karyawan_id,
+        ]);
+
+        $legacyTx1 = FinancialTransaction::create([
+            'transaction_date' => $eventDate->toDateString(),
+            'transaction_type' => FinancialTransaction::TYPE_INCOME,
+            'account_id' => $expressAccount->id,
+            'parent_category_id' => $parentIncome->id,
+            'category_id' => $legacyCompCat->id,
+            'payment_method_id' => $this->transferMethod->id,
+            'cabang_id' => $this->cabangSharingProfit->cabang_id,
+            'description' => 'Ganti Rugi Event Legacy Termin 1',
+            'amount' => 200000,
+            'source_type' => SessionCompensationFinancialService::SOURCE,
+            'source_id' => '901',
+            'recorded_by' => $this->admin->karyawan_id,
+        ]);
+
+        $legacyTx2 = FinancialTransaction::create([
+            'transaction_date' => $eventDate->toDateString(),
+            'transaction_type' => FinancialTransaction::TYPE_INCOME,
+            'account_id' => $expressAccount->id,
+            'parent_category_id' => $parentIncome->id,
+            'category_id' => $legacyCompCat->id,
+            'payment_method_id' => $this->cashMethod->id,
+            'cabang_id' => $this->cabangSharingProfit->cabang_id,
+            'description' => 'Ganti Rugi Event Legacy Termin 2',
+            'amount' => 300000,
+            'source_type' => SessionCompensationFinancialService::SOURCE,
+            'source_id' => '902',
+            'recorded_by' => $this->admin->karyawan_id,
+        ]);
+
+        $pay1 = SessionReportCompensationPayment::create([
+            'compensation_id' => $compensation->id,
+            'session_report_id' => $report->id,
+            'payment_date' => $eventDate->toDateString(),
+            'amount' => 200000,
+            'payment_method_id' => $this->transferMethod->id,
+            'payment_method_name' => 'Transfer',
+            'paid_by' => 'Partner Legacy',
+            'status' => SessionReportCompensationPayment::STATUS_VALID,
+            'financial_transaction_id' => $legacyTx1->id,
+            'recorded_by' => $this->admin->karyawan_id,
+        ]);
+
+        $pay2 = SessionReportCompensationPayment::create([
+            'compensation_id' => $compensation->id,
+            'session_report_id' => $report->id,
+            'payment_date' => $eventDate->toDateString(),
+            'amount' => 300000,
+            'payment_method_id' => $this->cashMethod->id,
+            'payment_method_name' => 'Cash',
+            'paid_by' => 'Partner Legacy',
+            'status' => SessionReportCompensationPayment::STATUS_VALID,
+            'financial_transaction_id' => $legacyTx2->id,
+            'recorded_by' => $this->admin->karyawan_id,
+        ]);
+
+        $payVoid = SessionReportCompensationPayment::create([
+            'compensation_id' => $compensation->id,
+            'session_report_id' => $report->id,
+            'payment_date' => $eventDate->toDateString(),
+            'amount' => 100000,
+            'payment_method_id' => $this->cashMethod->id,
+            'payment_method_name' => 'Cash',
+            'paid_by' => 'Partner Legacy',
+            'status' => SessionReportCompensationPayment::STATUS_VOID,
+            'void_reason' => 'Sudah dibatalkan sebelum migrasi',
+            'recorded_by' => $this->admin->karyawan_id,
+        ]);
+
+        SessionReportCompensationAuditLog::create([
+            'compensation_id' => $compensation->id,
+            'session_report_id' => $report->id,
+            'payment_id' => $pay1->id,
+            'action' => SessionReportCompensationAuditLog::ACTION_PAYMENT_RECORDED,
+            'user_id' => $this->admin->karyawan_id,
+            'note' => 'Legacy log entry',
+        ]);
+
+        // Sebelum migrasi ada 3 transaksi aktif (750k + 200k + 300k = 1.250k) dengan source_type terpisah
+        $this->assertSame(3, FinancialTransaction::count());
+
+        // Jalankan file migrasi resmi
+        $migration = require database_path('migrations/2026_12_02_000000_merge_session_compensation_into_event_revenue.php');
+        $migration->up();
+
+        // Verifikasi hasil migrasi pertama
+        $this->assertSame(1, FinancialTransaction::count());
+        $unifiedTx = FinancialTransaction::firstOrFail();
+        $this->assertSame($oldEventTx->id, $unifiedTx->id);
+        $this->assertSame('session_report', $unifiedTx->source_type);
+        $this->assertSame(1250000, (int) $unifiedTx->amount);
+        $this->assertStringContainsString('Termasuk Ganti Rugi (Rp 500.000)', (string) $unifiedTx->description);
+
+        $this->assertSoftDeleted('financial_transactions', ['id' => $legacyTx1->id]);
+        $this->assertSoftDeleted('financial_transactions', ['id' => $legacyTx2->id]);
+
+        // Pembayaran & log histori tetap utuh dan terhubung ke transaksi terpadu
+        $this->assertSame($unifiedTx->id, $pay1->fresh()->financial_transaction_id);
+        $this->assertSame($unifiedTx->id, $pay2->fresh()->financial_transaction_id);
+        $this->assertSame(SessionReportCompensationPayment::STATUS_VOID, $payVoid->fresh()->status);
+        $this->assertSame(1, SessionReportCompensationAuditLog::where('session_report_id', $report->id)->where('note', 'Legacy log entry')->count());
+
+        // ExpressEvent & Jurnal Umum & Laba Rugi sinkron ke 1.250.000 tanpa double counting
+        $this->assertSame(1250000, (int) $expressEvent->fresh()->effective_revenue);
+        $summary = app(KeuanganService::class)->summary($eventDate->copy()->startOfMonth(), $eventDate->copy()->endOfMonth());
+        $this->assertSame(1250000, $summary['income']);
+
+        // Jalankan migrasi kedua kali untuk memastikan idempoten penuh (tidak menggandakan transaksi/alokasi)
+        $migration->up();
+        $secondRunStats = app(SessionCompensationFinancialService::class)->migrateLegacyCompensationTransactions();
+        $this->assertSame(0, $secondRunStats['legacy_transactions_archived']);
+        $this->assertSame(1, FinancialTransaction::count());
+        $this->assertSame($unifiedTx->id, FinancialTransaction::firstOrFail()->id);
+        $this->assertSame(1250000, (int) FinancialTransaction::firstOrFail()->amount);
+        $this->assertSame(1250000, (int) $expressEvent->fresh()->effective_revenue);
     }
 }

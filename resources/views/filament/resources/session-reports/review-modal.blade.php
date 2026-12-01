@@ -145,7 +145,7 @@
                 <span class="text-[11px] text-gray-400">{{ $report->total_qris_sessions }} Lembar QRIS · {{ $report->total_qris_transactions }} Sesi</span>
             </div>
             <div class="p-3 bg-primary-50 dark:bg-primary-950/40 rounded-xl border border-primary-200 dark:border-primary-800/60">
-                <span class="text-xs text-primary-700 dark:text-primary-300 font-medium block">Total Revenue</span>
+                <span class="text-xs text-primary-700 dark:text-primary-300 font-medium block">{{ $report->isExpressSharingProfit() ? 'Pendapatan Booth' : 'Total Revenue' }}</span>
                 <div class="text-base sm:text-lg font-bold text-primary-700 dark:text-primary-300 font-mono">{{ \App\Utils\RupiahHelper::format($report->grand_total_amount) }}</div>
                 <span class="text-[11px] text-primary-600/80 dark:text-primary-400/80">{{ $report->total_sessions }} Total lembar</span>
             </div>

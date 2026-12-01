@@ -20,8 +20,7 @@ class SessionReportCompensationPaymentPolicy
 
     public function create(Karyawan $user): bool
     {
-        return $user->isSuperAdmin()
-            || $user->hasRole(['superadmin', 'Superadmin'])
+        return $user->isAdminOrSuperAdmin()
             || $user->can('record_session_compensation_payment');
     }
 

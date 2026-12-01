@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\FinancialTransaction;
 use App\Models\SessionReport;
+use App\Utils\RupiahHelper;
 use Illuminate\Support\Collection;
 
 /**
@@ -93,10 +94,36 @@ class ExpressRekapService
                 ];
             }
 
+            if ($rows === [] && $report->boothRevenue() > 0) {
+                $rows[] = [
+                    'method' => 'Pendapatan Booth',
+                    'transactions' => (int) $report->total_transactions,
+                    'sessions' => (int) $report->total_sessions,
+                    'amount' => $report->boothRevenue(),
+                    'description' => 'Rekap Sesi ' . $report->report_number . ' · Pendapatan Booth',
+                ];
+            }
+
+            if ($report->isExpressSharingProfit()) {
+                foreach ($report->validCompensationPayments()->with('paymentMethod')->get() as $compPayment) {
+                    $rows[] = [
+                        'method' => 'Ganti Rugi (' . $compPayment->payment_method_name . ')',
+                        'transactions' => 1,
+                        'sessions' => '-',
+                        'amount' => (int) $compPayment->amount,
+                        'description' => sprintf(
+                            'Ganti Rugi · %s · %s',
+                            $compPayment->paid_by,
+                            filled($compPayment->notes) ? $compPayment->notes : ($compPayment->payment_date?->format('d M Y') ?? '-')
+                        ),
+                    ];
+                }
+            }
+
             return [
                 'report' => $report,
                 'rows' => $rows,
-                'total' => (int) $report->total_cash_amount + (int) $report->total_qris_amount,
+                'total' => $report->totalEventRevenue(),
             ];
         }
 

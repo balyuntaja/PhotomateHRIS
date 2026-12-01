@@ -51,10 +51,10 @@ class ExpressEventAllocationService
 
         if ($isExpressSewa && $invoice) {
             $revenue = (int) round((float) $invoice->total);
-        } elseif ($invoice && (int) $report->grand_total_amount === 0) {
+        } elseif ($invoice && (int) $report->grand_total_amount === 0 && ! $report->isExpressSharingProfit()) {
             $revenue = (int) round((float) $invoice->total);
         } else {
-            $revenue = max(0, (int) $report->grand_total_amount);
+            $revenue = $report->totalEventRevenue();
         }
 
         return [

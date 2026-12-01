@@ -6,10 +6,8 @@ use App\Filament\Forms\Components\EvidenceUpload;
 use App\Models\FinancialPaymentMethod;
 use App\Models\Karyawan;
 use App\Models\SessionReport;
-use App\Models\SessionReportCompensation;
 use App\Models\SessionReportCompensationPayment;
 use App\Services\SessionCompensationService;
-use App\Utils\RupiahHelper;
 use Filament\Forms;
 use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Forms\Contracts\HasForms;
@@ -30,8 +28,6 @@ class SessionReportCompensationPanel extends Component implements HasForms
 
     public int $reportId;
 
-    public bool $showAgreementForm = false;
-
     public bool $showPaymentForm = false;
 
     public ?int $editingPaymentId = null;
@@ -43,110 +39,31 @@ class SessionReportCompensationPanel extends Component implements HasForms
     /**
      * @var array<string, mixed>|null
      */
-    public ?array $agreementData = [];
-
-    /**
-     * @var array<string, mixed>|null
-     */
     public ?array $paymentData = [];
 
     public function mount(int $reportId): void
     {
         $this->reportId = $reportId;
-        $this->fillAgreementForm();
         $this->paymentForm->fill([]);
     }
 
     #[On('session-report-updated')]
     public function refreshOnSessionReportUpdated(): void
     {
-        // Re-render refreshes evaluation summary when session report totals change.
+        // Re-render refreshes event revenue summary when session report or payment totals change.
     }
 
     protected function getForms(): array
     {
         return [
-            'agreementForm',
             'paymentForm',
         ];
-    }
-
-    public function agreementForm(Form $form): Form
-    {
-        return $form
-            ->schema([
-                Forms\Components\Radio::make('obligation_status')
-                    ->label('Status Kewajiban')
-                    ->options(SessionReportCompensation::OBLIGATION_LABELS)
-                    ->default(SessionReportCompensation::OBLIGATION_NONE)
-                    ->inline()
-                    ->inlineLabel(false)
-                    ->live()
-                    ->required()
-                    ->columnSpanFull(),
-
-                Forms\Components\TextInput::make('min_sessions')
-                    ->label('Target Minimum Sesi (Opsional)')
-                    ->numeric()
-                    ->integer()
-                    ->minValue(1)
-                    ->placeholder('Kosongkan jika tidak ada target sesi')
-                    ->helperText('Opsional. Isi sesuai kesepakatan event (misal: 20 atau 40 sesi).')
-                    ->rules(['nullable', 'integer', 'min:1']),
-
-                Forms\Components\TextInput::make('min_revenue')
-                    ->label('Target Minimum Omzet (Opsional)')
-                    ->rupiah(allowNegative: true)
-                    ->minValue(1)
-                    ->placeholder('Kosongkan jika tidak ada target omzet')
-                    ->helperText('Opsional. Isi sesuai kesepakatan event (misal: 1.500.000).')
-                    ->rules(['nullable', 'integer', 'min:1']),
-
-                Forms\Components\TextInput::make('agreed_compensation_amount')
-                    ->label('Nominal Ganti Rugi yang Disepakati')
-                    ->rupiah(allowNegative: true)
-                    ->minValue(1)
-                    ->visible(fn (Get $get): bool => $get('obligation_status') === SessionReportCompensation::OBLIGATION_HAS)
-                    ->required(fn (Get $get): bool => $get('obligation_status') === SessionReportCompensation::OBLIGATION_HAS)
-                    ->placeholder('Contoh: 500.000')
-                    ->helperText('Diinput manual oleh Admin/Superadmin berdasarkan kesepakatan (bukan kalkulasi otomatis sistem).')
-                    ->columnSpanFull(),
-
-                Forms\Components\Textarea::make('agreement_notes')
-                    ->label('Catatan Kesepakatan')
-                    ->rows(3)
-                    ->maxLength(2000)
-                    ->placeholder('Contoh: Minimal 20 sesi, apabila tidak tercapai pihak kedua membayar kompensasi Rp500.000.')
-                    ->columnSpanFull(),
-            ])
-            ->statePath('agreementData')
-            ->columns([
-                'default' => 1,
-                'sm' => 2,
-            ]);
     }
 
     public function paymentForm(Form $form): Form
     {
         return $form
             ->schema([
-                Forms\Components\TextInput::make('amount')
-                    ->label('Nominal Pembayaran')
-                    ->rupiah(allowNegative: true)
-                    ->required()
-                    ->minValue(1)
-                    ->live(debounce: 250)
-                    ->placeholder('Contoh: 200.000')
-                    ->helperText(function (): string {
-                        $report = SessionReport::with('compensation.payments')->find($this->reportId);
-                        if (! $report) {
-                            return '';
-                        }
-                        $summary = app(SessionCompensationService::class)->evaluateReportPerformance($report);
-
-                        return 'Sisa kewajiban saat ini: ' . RupiahHelper::format($summary['remaining_amount']);
-                    }),
-
                 Forms\Components\DatePicker::make('payment_date')
                     ->label('Tanggal Pembayaran')
                     ->default(fn () => now()->toDateString())
@@ -154,6 +71,13 @@ class SessionReportCompensationPanel extends Component implements HasForms
                     ->displayFormat('d/m/Y')
                     ->native(false)
                     ->required(),
+
+                Forms\Components\TextInput::make('amount')
+                    ->label('Nominal Pembayaran')
+                    ->rupiah(allowNegative: true)
+                    ->required()
+                    ->minValue(1)
+                    ->placeholder('Contoh: 630.000'),
 
                 Forms\Components\Select::make('payment_method_id')
                     ->label('Metode Pembayaran')
@@ -190,10 +114,10 @@ class SessionReportCompensationPanel extends Component implements HasForms
                     ->columnSpanFull(),
 
                 Forms\Components\Textarea::make('notes')
-                    ->label('Catatan / Keterangan')
+                    ->label('Catatan (Opsional)')
                     ->rows(2)
                     ->maxLength(1000)
-                    ->placeholder('Opsional, misal: Termin 1 transfer BCA a/n Event Organizer')
+                    ->placeholder('Opsional, misal: Pelunasan kekurangan omzet sesuai kesepakatan event')
                     ->columnSpanFull(),
 
                 Forms\Components\TextInput::make('correction_reason')
@@ -210,11 +134,6 @@ class SessionReportCompensationPanel extends Component implements HasForms
                     ->directory('session-reports/compensation-evidence')
                     ->storedPath(fn (Get $get): ?string => $get('evidence_path'))
                     ->columnSpanFull(),
-
-                Forms\Components\Checkbox::make('confirm_overpayment')
-                    ->label('Konfirmasi Kelebihan Pembayaran — Nominal melebihi sisa kewajiban; tetap simpan pembayaran ini.')
-                    ->visible(fn (Get $get): bool => $this->wouldExceedObligation($get))
-                    ->columnSpanFull(),
             ])
             ->statePath('paymentData')
             ->columns([
@@ -223,89 +142,15 @@ class SessionReportCompensationPanel extends Component implements HasForms
             ]);
     }
 
-    public function openAgreementForm(): void
-    {
-        $report = SessionReport::with(['cabang', 'compensation'])->findOrFail($this->reportId);
-
-        if (! $this->authorizeAction($report, 'manageCompensation', 'Hanya Admin dan Superadmin yang dapat mengatur kesepakatan ganti rugi.')) {
-            return;
-        }
-
-        $this->resetErrorBag();
-        $this->showPaymentForm = false;
-        $this->editingPaymentId = null;
-        $this->fillAgreementForm($report);
-        $this->showAgreementForm = true;
-    }
-
-    public function cancelAgreementForm(): void
-    {
-        $this->resetErrorBag();
-        $this->showAgreementForm = false;
-        $this->fillAgreementForm();
-    }
-
-    public function saveAgreement(): void
-    {
-        /** @var Karyawan|null $user */
-        $user = Auth::user();
-        $report = SessionReport::with(['cabang', 'compensation'])->findOrFail($this->reportId);
-
-        if (! $this->authorizeAction($report, 'manageCompensation', 'Hanya Admin dan Superadmin yang dapat menyimpan kesepakatan ganti rugi.') || ! $user instanceof Karyawan) {
-            return;
-        }
-
-        $state = $this->agreementForm->getState();
-
-        try {
-            app(SessionCompensationService::class)->saveAgreement($report, $user, $state);
-
-            $this->showAgreementForm = false;
-            $this->fillAgreementForm();
-
-            Notification::make()
-                ->title('Kesepakatan ganti rugi berhasil disimpan.')
-                ->success()
-                ->send();
-
-            $this->dispatch('$refresh');
-        } catch (ValidationException $e) {
-            throw $this->prefixValidationException($e, 'agreementData');
-        } catch (AuthorizationException $e) {
-            Notification::make()
-                ->title('Akses ditolak')
-                ->body($e->getMessage())
-                ->danger()
-                ->send();
-        } catch (\Throwable $e) {
-            Notification::make()
-                ->title('Gagal menyimpan kesepakatan ganti rugi')
-                ->body($e->getMessage())
-                ->danger()
-                ->send();
-        }
-    }
-
     public function openPaymentForm(): void
     {
-        $report = SessionReport::with(['cabang', 'compensation'])->findOrFail($this->reportId);
+        $report = SessionReport::with('cabang')->findOrFail($this->reportId);
 
-        if (! $this->authorizeAction($report, 'recordCompensationPayment', 'Hanya Admin dan Superadmin yang dapat mencatat pembayaran ganti rugi.')) {
-            return;
-        }
-
-        if (! $report->compensation || ! $report->compensation->hasObligation()) {
-            Notification::make()
-                ->title('Tidak ada kewajiban ganti rugi')
-                ->body('Aktifkan status "Ada Kewajiban Ganti Rugi" dan isi nominal kesepakatan terlebih dahulu.')
-                ->warning()
-                ->send();
-
+        if (! $this->authorizeAction($report, 'recordCompensationPayment', 'Hanya Admin dan Super Admin yang dapat mencatat pembayaran ganti rugi.')) {
             return;
         }
 
         $this->resetErrorBag();
-        $this->showAgreementForm = false;
         $this->editingPaymentId = null;
         $this->paymentSubmissionToken = (string) Str::uuid();
 
@@ -323,7 +168,6 @@ class SessionReportCompensationPanel extends Component implements HasForms
             'notes' => null,
             'evidence_path' => null,
             'evidence_upload' => null,
-            'confirm_overpayment' => false,
         ]);
 
         $this->showPaymentForm = true;
@@ -331,9 +175,9 @@ class SessionReportCompensationPanel extends Component implements HasForms
 
     public function openEditPayment(int $paymentId): void
     {
-        $report = SessionReport::with(['cabang', 'compensation'])->findOrFail($this->reportId);
+        $report = SessionReport::with('cabang')->findOrFail($this->reportId);
 
-        if (! $this->authorizeAction($report, 'correctCompensationPayment', 'Hanya Admin dan Superadmin yang dapat mengoreksi pembayaran ganti rugi.')) {
+        if (! $this->authorizeAction($report, 'correctCompensationPayment', 'Hanya Admin dan Super Admin yang dapat mengoreksi pembayaran ganti rugi.')) {
             return;
         }
 
@@ -342,7 +186,6 @@ class SessionReportCompensationPanel extends Component implements HasForms
             ->findOrFail($paymentId);
 
         $this->resetErrorBag();
-        $this->showAgreementForm = false;
         $this->editingPaymentId = $payment->id;
         $this->paymentSubmissionToken = null;
 
@@ -357,7 +200,6 @@ class SessionReportCompensationPanel extends Component implements HasForms
             'correction_reason' => null,
             'evidence_path' => $payment->evidence_path,
             'evidence_upload' => null,
-            'confirm_overpayment' => false,
         ]);
 
         $this->showPaymentForm = true;
@@ -376,12 +218,12 @@ class SessionReportCompensationPanel extends Component implements HasForms
     {
         /** @var Karyawan|null $user */
         $user = Auth::user();
-        $report = SessionReport::with(['cabang', 'compensation'])->findOrFail($this->reportId);
+        $report = SessionReport::with('cabang')->findOrFail($this->reportId);
         $isCorrection = $this->editingPaymentId !== null;
         $ability = $isCorrection ? 'correctCompensationPayment' : 'recordCompensationPayment';
         $denyMsg = $isCorrection
-            ? 'Hanya Admin dan Superadmin yang dapat mengoreksi pembayaran ganti rugi.'
-            : 'Hanya Admin dan Superadmin yang dapat mencatat pembayaran ganti rugi.';
+            ? 'Hanya Admin dan Super Admin yang dapat mengoreksi pembayaran ganti rugi.'
+            : 'Hanya Admin dan Super Admin yang dapat mencatat pembayaran ganti rugi.';
 
         if (! $this->authorizeAction($report, $ability, $denyMsg) || ! $user instanceof Karyawan) {
             return;
@@ -408,7 +250,7 @@ class SessionReportCompensationPanel extends Component implements HasForms
             } else {
                 $state['idempotency_key'] = $this->paymentSubmissionToken;
                 $service->recordPayment($report, $user, $state);
-                $title = 'Pembayaran ganti rugi berhasil dicatat.';
+                $title = 'Pembayaran ganti rugi berhasil ditambahkan ke pendapatan event.';
             }
 
             $this->cancelPaymentForm();
@@ -418,6 +260,7 @@ class SessionReportCompensationPanel extends Component implements HasForms
                 ->success()
                 ->send();
 
+            $this->dispatch('session-report-updated');
             $this->dispatch('$refresh');
         } catch (ValidationException $e) {
             throw $this->prefixValidationException($e, 'paymentData');
@@ -441,47 +284,14 @@ class SessionReportCompensationPanel extends Component implements HasForms
         $this->showAuditLogs = ! $this->showAuditLogs;
     }
 
-    protected function wouldExceedObligation(Get $get): bool
-    {
-        if ($this->editingPaymentId !== null && $get('status') === SessionReportCompensationPayment::STATUS_VOID) {
-            return false;
-        }
-
-        $amount = RupiahHelper::toInt($get('amount') ?? 0);
-        if ($amount <= 0) {
-            return false;
-        }
-
-        $compensation = SessionReportCompensation::query()
-            ->where('session_report_id', $this->reportId)
-            ->first();
-
-        $totalObligation = ($compensation && $compensation->hasObligation())
-            ? (int) $compensation->agreed_compensation_amount
-            : 0;
-
-        $otherPaidQuery = SessionReportCompensationPayment::query()
-            ->where('session_report_id', $this->reportId)
-            ->where('status', SessionReportCompensationPayment::STATUS_VALID);
-
-        if ($this->editingPaymentId !== null) {
-            $otherPaidQuery->where('id', '!=', $this->editingPaymentId);
-        }
-
-        $remaining = max(0, $totalObligation - (int) $otherPaidQuery->sum('amount'));
-
-        return $amount > $remaining;
-    }
-
     protected function authorizeAction(SessionReport $report, string $ability, string $message): bool
     {
         if (! $report->isExpressSharingProfit()) {
-            $this->showAgreementForm = false;
             $this->showPaymentForm = false;
 
             Notification::make()
                 ->title('Fitur tidak tersedia')
-                ->body('Informasi Ganti Rugi hanya tersedia untuk cabang Express Sharing Profit.')
+                ->body('Pembayaran Ganti Rugi hanya tersedia untuk cabang Express Sharing Profit.')
                 ->danger()
                 ->send();
 
@@ -490,7 +300,6 @@ class SessionReportCompensationPanel extends Component implements HasForms
 
         $user = Auth::user();
         if (! $user instanceof Karyawan || ! Gate::forUser($user)->allows($ability, $report)) {
-            $this->showAgreementForm = false;
             $this->showPaymentForm = false;
 
             Notification::make()
@@ -503,29 +312,6 @@ class SessionReportCompensationPanel extends Component implements HasForms
         }
 
         return true;
-    }
-
-    protected function fillAgreementForm(?SessionReport $report = null): void
-    {
-        $report ??= SessionReport::with(['cabang', 'compensation'])->find($this->reportId);
-
-        if (! $report || ! $report->isExpressSharingProfit()) {
-            $this->agreementForm->fill([]);
-
-            return;
-        }
-
-        $comp = $report->compensation;
-
-        $this->agreementForm->fill([
-            'obligation_status' => $comp?->obligation_status ?? SessionReportCompensation::OBLIGATION_NONE,
-            'min_sessions' => $comp?->min_sessions,
-            'min_revenue' => $comp?->min_revenue,
-            'agreed_compensation_amount' => $comp && $comp->hasObligation()
-                ? (int) $comp->agreed_compensation_amount
-                : null,
-            'agreement_notes' => $comp?->agreement_notes,
-        ]);
     }
 
     protected function prefixValidationException(ValidationException $exception, string $prefix): ValidationException
@@ -544,10 +330,10 @@ class SessionReportCompensationPanel extends Component implements HasForms
         $report = SessionReport::with([
             'cabang',
             'transactions',
-            'compensation.payments.recorder',
-            'compensation.payments.updater',
-            'compensation.payments.paymentMethod',
-            'compensation.auditLogs.user',
+            'compensationPayments.recorder',
+            'compensationPayments.updater',
+            'compensationPayments.paymentMethod',
+            'compensationAuditLogs.user',
         ])->find($this->reportId);
 
         /** @var Karyawan|null $user */
@@ -558,21 +344,19 @@ class SessionReportCompensationPanel extends Component implements HasForms
             && $user instanceof Karyawan
             && Gate::forUser($user)->allows('viewCompensation', $report);
 
-        $canManage = $canView && Gate::forUser($user)->allows('manageCompensation', $report);
         $canRecordPayment = $canView && Gate::forUser($user)->allows('recordCompensationPayment', $report);
         $canCorrectPayment = $canView && Gate::forUser($user)->allows('correctCompensationPayment', $report);
 
         $summary = ($canView && $report)
-            ? app(SessionCompensationService::class)->evaluateReportPerformance($report, $report->compensation)
+            ? app(SessionCompensationService::class)->eventRevenueSummary($report)
             : null;
 
-        $payments = $report?->compensation?->payments ?? collect();
-        $auditLogs = $report?->compensation?->auditLogs ?? collect();
+        $payments = $report?->compensationPayments ?? collect();
+        $auditLogs = $report?->compensationAuditLogs ?? collect();
 
         return view('livewire.session-report-compensation-panel', [
             'report' => $report,
             'visible' => $canView,
-            'canManage' => $canManage,
             'canRecordPayment' => $canRecordPayment,
             'canCorrectPayment' => $canCorrectPayment,
             'summary' => $summary,

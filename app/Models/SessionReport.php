@@ -166,6 +166,21 @@ class SessionReport extends Model
                 || $model->getOriginal('status') === self::STATUS_APPROVED
             ) {
                 app(\App\Services\SessionReportInventoryService::class)->syncForReport($model);
+
+                if (
+                    ! $model->wasRecentlyCreated
+                    && $model->allowAuthorizedApprovedMutation
+                ) {
+                    if ($model->status === self::STATUS_APPROVED) {
+                        app(\App\Services\SessionReportFinancialService::class)->syncOnApproval($model);
+                    } else {
+                        app(\App\Services\SessionReportFinancialService::class)->reverseForReport(
+                            $model,
+                            null,
+                            'Status rekap sesi berubah dari Approved ke ' . $model->status
+                        );
+                    }
+                }
             }
         });
 
@@ -219,6 +234,9 @@ class SessionReport extends Model
 
             app(\App\Services\SessionReportInventoryService::class)
                 ->reverseForReport($model, $user, 'Rekap sesi dihapus');
+
+            app(\App\Services\SessionReportFinancialService::class)
+                ->reverseForReport($model, $user instanceof Karyawan ? $user : null, 'Rekap sesi ' . $model->report_number . ' dihapus');
 
             if (\Illuminate\Support\Facades\Schema::hasTable('session_report_compensation_payments')) {
                 app(\App\Services\SessionCompensationFinancialService::class)
@@ -384,6 +402,14 @@ class SessionReport extends Model
     public function compensationPayments(): HasMany
     {
         return $this->hasMany(SessionReportCompensationPayment::class, 'session_report_id')
+            ->orderByDesc('payment_date')
+            ->orderByDesc('id');
+    }
+
+    public function validCompensationPayments(): HasMany
+    {
+        return $this->hasMany(SessionReportCompensationPayment::class, 'session_report_id')
+            ->where('status', SessionReportCompensationPayment::STATUS_VALID)
             ->orderByDesc('payment_date')
             ->orderByDesc('id');
     }
@@ -702,6 +728,54 @@ class SessionReport extends Model
         $cabang = $this->resolveCabangWithTrashed();
 
         return static::isExpressSharingProfitCabangName($cabang?->nama_cabang);
+    }
+
+    /**
+     * Pendapatan booth murni (Cash + QRIS / Grand Total) sebelum penggabungan pembayaran ganti rugi.
+     */
+    public function boothRevenue(): int
+    {
+        $grandTotal = max(0, (int) $this->grand_total_amount);
+
+        if ($grandTotal > 0) {
+            return $grandTotal;
+        }
+
+        if ($this->isExpressSharingProfit()) {
+            return max(0, (int) $this->total_cash_amount) + max(0, (int) $this->total_qris_amount);
+        }
+
+        return 0;
+    }
+
+    /**
+     * Total pembayaran ganti rugi berstatus valid untuk rekap sesi Express Sharing Profit.
+     */
+    public function validCompensationAmount(): int
+    {
+        if (! $this->isExpressSharingProfit() || ! \Illuminate\Support\Facades\Schema::hasTable('session_report_compensation_payments')) {
+            return 0;
+        }
+
+        if ($this->relationLoaded('validCompensationPayments')) {
+            return (int) $this->validCompensationPayments->sum('amount');
+        }
+
+        if ($this->relationLoaded('compensationPayments')) {
+            return (int) $this->compensationPayments
+                ->where('status', SessionReportCompensationPayment::STATUS_VALID)
+                ->sum('amount');
+        }
+
+        return (int) $this->validCompensationPayments()->sum('amount');
+    }
+
+    /**
+     * Total Pendapatan Event = Pendapatan Booth (Cash + QRIS) + Total Pembayaran Ganti Rugi.
+     */
+    public function totalEventRevenue(): int
+    {
+        return $this->boothRevenue() + $this->validCompensationAmount();
     }
 
     public function getStatusLabelAttribute(): string

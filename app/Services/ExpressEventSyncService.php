@@ -310,8 +310,13 @@ class ExpressEventSyncService
             ->unique()
             ->all();
 
+        $activeRecapCount = ExpressEventRecap::query()
+            ->where('session_report_id', $report->id)
+            ->where('status', ExpressEventRecap::STATUS_ACTIVE)
+            ->count();
+
         foreach ($eventIds as $eventId) {
-            DB::transaction(function () use ($eventId, $report): void {
+            DB::transaction(function () use ($eventId, $report, $activeRecapCount): void {
                 $lockedEvent = ExpressEvent::where('id', $eventId)->lockForUpdate()->first();
                 if (! $lockedEvent || $lockedEvent->isFinalized()) {
                     return;
@@ -327,7 +332,7 @@ class ExpressEventSyncService
                     $opType = $lockedEvent->resolved_operational_type ?? ExpressEvent::TYPE_EXPRESS_GENERAL;
                     $source = $this->computeOperationalSource($report, $opType);
                     $alloc = $link->latestAllocation;
-                    if ($alloc) {
+                    if ($alloc && ($activeRecapCount <= 1 || $lockedEvent->requiresInvoice())) {
                         $updates = [
                             'allocated_sessions' => $source['sessions'],
                             'allocated_sheets' => $source['sheets'],
@@ -724,7 +729,7 @@ class ExpressEventSyncService
 
         $revenue = in_array($opType, [ExpressEvent::TYPE_SELF_RUN, ExpressEvent::TYPE_SEWA], true)
             ? 0
-            : max(0, (int) $report->grand_total_amount);
+            : $report->totalEventRevenue();
 
         return [
             'sessions' => $source['sessions'],
