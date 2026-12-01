@@ -29,6 +29,8 @@ class KeuanganService
 
     public const DEFAULT_PRESET = self::PRESET_THIS_MONTH;
 
+    public const TRANSACTION_TYPE_ALL = 'all';
+
     public const CABANG_FILTER_EXPRESS = 'express';
 
     /**
@@ -70,6 +72,41 @@ class KeuanganService
             self::PRESET_THIS_YEAR => 'Tahun Ini',
             self::PRESET_CUSTOM => 'Rentang Custom',
         ];
+    }
+
+    /**
+     * Opsi filter Jenis Transaksi pada Jurnal Umum.
+     *
+     * @return array<string, string>
+     */
+    public function transactionTypeOptions(): array
+    {
+        return [
+            self::TRANSACTION_TYPE_ALL => 'Semua Transaksi',
+            FinancialTransaction::TYPE_INCOME => 'Pemasukan',
+            FinancialTransaction::TYPE_EXPENSE => 'Pengeluaran',
+        ];
+    }
+
+    /**
+     * Normalisasi nilai filter Jenis Transaksi menjadi nilai database atau null (semua transaksi).
+     */
+    public function normalizeTransactionType(?string $transactionType): ?string
+    {
+        return match ($transactionType) {
+            FinancialTransaction::TYPE_INCOME => FinancialTransaction::TYPE_INCOME,
+            FinancialTransaction::TYPE_EXPENSE => FinancialTransaction::TYPE_EXPENSE,
+            default => null,
+        };
+    }
+
+    public function transactionTypeLabel(?string $transactionType): string
+    {
+        return match ($this->normalizeTransactionType($transactionType)) {
+            FinancialTransaction::TYPE_INCOME => FinancialTransaction::TYPE_LABELS[FinancialTransaction::TYPE_INCOME],
+            FinancialTransaction::TYPE_EXPENSE => FinancialTransaction::TYPE_LABELS[FinancialTransaction::TYPE_EXPENSE],
+            default => 'Semua Transaksi',
+        };
     }
 
     /**
@@ -174,13 +211,16 @@ class KeuanganService
         CarbonInterface $start,
         CarbonInterface $end,
         ?string $cabangId = null,
-        ?int $accountId = null
+        ?int $accountId = null,
+        ?string $transactionType = null
     ): Builder {
         $cabangIds = $this->resolveCabangFilterIds($cabangId);
+        $normalizedType = $this->normalizeTransactionType($transactionType);
 
         return FinancialTransaction::query()
             ->periode($start, $end)
             ->forAccount($accountId)
+            ->ofType($normalizedType)
             ->when(
                 $cabangIds !== null,
                 fn (Builder $query): Builder => $query->whereIn('cabang_id', $cabangIds)
@@ -194,9 +234,10 @@ class KeuanganService
         CarbonInterface $start,
         CarbonInterface $end,
         ?string $cabangId = null,
-        ?int $accountId = null
+        ?int $accountId = null,
+        ?string $transactionType = null
     ): array {
-        $totals = $this->baseQuery($start, $end, $cabangId, $accountId)
+        $totals = $this->baseQuery($start, $end, $cabangId, $accountId, $transactionType)
             ->selectRaw(
                 'COALESCE(SUM(CASE WHEN transaction_type = ? THEN amount ELSE 0 END), 0) as total_income',
                 [FinancialTransaction::TYPE_INCOME]
@@ -381,9 +422,10 @@ class KeuanganService
         CarbonInterface $start,
         CarbonInterface $end,
         ?string $cabangId = null,
-        ?int $accountId = null
+        ?int $accountId = null,
+        ?string $transactionType = null
     ): Builder {
-        return $this->baseQuery($start, $end, $cabangId, $accountId)
+        return $this->baseQuery($start, $end, $cabangId, $accountId, $transactionType)
             ->with(['category', 'parentCategory', 'account', 'party', 'paymentMethod', 'submitter', 'creator', 'cabang'])
             ->orderBy('transaction_date')
             ->orderBy('id');
@@ -397,9 +439,10 @@ class KeuanganService
         CarbonInterface $start,
         CarbonInterface $end,
         ?string $cabangId = null,
-        ?int $accountId = null
+        ?int $accountId = null,
+        ?string $transactionType = null
     ): Builder {
-        return $this->baseQuery($start, $end, $cabangId, $accountId)
+        return $this->baseQuery($start, $end, $cabangId, $accountId, $transactionType)
             ->with(['category', 'parentCategory', 'account', 'party', 'paymentMethod', 'submitter', 'creator', 'cabang'])
             ->orderByDesc('transaction_date')
             ->orderByDesc('created_at')
@@ -485,10 +528,15 @@ class KeuanganService
         CarbonInterface $start,
         CarbonInterface $end,
         ?int $accountId = null,
-        bool $includeZeroParentCategories = true
+        bool $includeZeroParentCategories = true,
+        ?string $transactionType = null
     ): array {
+        $normalizedType = $this->normalizeTransactionType($transactionType);
+
         // 1. Agregasi Pendapatan Usaha per cabang/akun
-        $incomeRows = $this->baseQuery($start, $end, null, $accountId)
+        $incomeRows = $normalizedType === FinancialTransaction::TYPE_EXPENSE
+            ? collect()
+            : $this->baseQuery($start, $end, null, $accountId)
             ->where('financial_transactions.transaction_type', FinancialTransaction::TYPE_INCOME)
             ->leftJoin('financial_accounts', 'financial_accounts.id', '=', 'financial_transactions.account_id')
             ->leftJoin('cabang', 'cabang.cabang_id', '=', 'financial_transactions.cabang_id')
@@ -527,7 +575,9 @@ class KeuanganService
         $totalPendapatan = (int) array_sum($allPendapatanRows);
 
         // 2. Agregasi Beban Usaha per Kategori Utama
-        $expenseRows = $this->baseQuery($start, $end, null, $accountId)
+        $expenseRows = $normalizedType === FinancialTransaction::TYPE_INCOME
+            ? collect()
+            : $this->baseQuery($start, $end, null, $accountId)
             ->where('financial_transactions.transaction_type', FinancialTransaction::TYPE_EXPENSE)
             ->leftJoin('financial_parent_categories as direct_parent', 'direct_parent.id', '=', 'financial_transactions.parent_category_id')
             ->leftJoin('financial_categories', 'financial_categories.id', '=', 'financial_transactions.category_id')

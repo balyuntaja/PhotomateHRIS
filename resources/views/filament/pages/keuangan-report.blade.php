@@ -8,6 +8,8 @@
             Periode: <span class="font-medium text-gray-700 dark:text-gray-200">{{ $report['period']['label'] }}</span>
             &middot;
             Akun: <span class="font-medium text-gray-700 dark:text-gray-200">{{ $report['accountName'] }}</span>
+            &middot;
+            Jenis Transaksi: <span class="font-medium text-gray-700 dark:text-gray-200">{{ $report['transactionTypeLabel'] }}</span>
         </div>
 
         {{-- Ringkasan --}}

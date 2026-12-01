@@ -11,11 +11,19 @@ class InvoicePolicy
     use HandlesAuthorization;
 
     /**
+     * Authorize full invoice actions for Admin and Super Admin roles or explicit permissions.
+     */
+    private function canManage(Karyawan $karyawan, string $permission): bool
+    {
+        return $karyawan->isAdminOrSuperAdmin() || $karyawan->can($permission);
+    }
+
+    /**
      * Determine whether the karyawan can view any models.
      */
     public function viewAny(Karyawan $karyawan): bool
     {
-        return $karyawan->can('view_any_invoice');
+        return $this->canManage($karyawan, 'view_any_invoice');
     }
 
     /**
@@ -23,7 +31,7 @@ class InvoicePolicy
      */
     public function view(Karyawan $karyawan, Invoice $invoice): bool
     {
-        return $karyawan->can('view_invoice');
+        return $this->canManage($karyawan, 'view_invoice');
     }
 
     /**
@@ -31,7 +39,7 @@ class InvoicePolicy
      */
     public function create(Karyawan $karyawan): bool
     {
-        return $karyawan->can('create_invoice');
+        return $this->canManage($karyawan, 'create_invoice');
     }
 
     /**
@@ -39,7 +47,7 @@ class InvoicePolicy
      */
     public function update(Karyawan $karyawan, Invoice $invoice): bool
     {
-        return $karyawan->can('update_invoice');
+        return $this->canManage($karyawan, 'update_invoice');
     }
 
     /**
@@ -47,7 +55,7 @@ class InvoicePolicy
      */
     public function delete(Karyawan $karyawan, Invoice $invoice): bool
     {
-        return $karyawan->can('delete_invoice');
+        return $this->canManage($karyawan, 'delete_invoice');
     }
 
     /**
@@ -55,7 +63,7 @@ class InvoicePolicy
      */
     public function deleteAny(Karyawan $karyawan): bool
     {
-        return $karyawan->can('delete_any_invoice');
+        return $this->canManage($karyawan, 'delete_any_invoice');
     }
 
     /**
@@ -63,7 +71,7 @@ class InvoicePolicy
      */
     public function forceDelete(Karyawan $karyawan, Invoice $invoice): bool
     {
-        return $karyawan->can('force_delete_invoice');
+        return $this->canManage($karyawan, 'force_delete_invoice');
     }
 
     /**
@@ -71,7 +79,7 @@ class InvoicePolicy
      */
     public function forceDeleteAny(Karyawan $karyawan): bool
     {
-        return $karyawan->can('force_delete_any_invoice');
+        return $this->canManage($karyawan, 'force_delete_any_invoice');
     }
 
     /**
@@ -79,7 +87,7 @@ class InvoicePolicy
      */
     public function restore(Karyawan $karyawan, Invoice $invoice): bool
     {
-        return $karyawan->can('restore_invoice');
+        return $this->canManage($karyawan, 'restore_invoice');
     }
 
     /**
@@ -87,7 +95,7 @@ class InvoicePolicy
      */
     public function restoreAny(Karyawan $karyawan): bool
     {
-        return $karyawan->can('restore_any_invoice');
+        return $this->canManage($karyawan, 'restore_any_invoice');
     }
 
     /**
@@ -95,7 +103,7 @@ class InvoicePolicy
      */
     public function replicate(Karyawan $karyawan, Invoice $invoice): bool
     {
-        return $karyawan->can('replicate_invoice');
+        return $this->canManage($karyawan, 'replicate_invoice');
     }
 
     /**
@@ -103,6 +111,6 @@ class InvoicePolicy
      */
     public function reorder(Karyawan $karyawan): bool
     {
-        return $karyawan->can('reorder_invoice');
+        return $this->canManage($karyawan, 'reorder_invoice');
     }
 }

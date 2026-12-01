@@ -42,6 +42,7 @@ class AppServiceProvider extends ServiceProvider
         \Illuminate\Support\Facades\Gate::policy(\App\Models\InventoryTransaction::class, \App\Policies\InventoryTransactionPolicy::class);
         \Illuminate\Support\Facades\Gate::policy(\App\Models\ExpressEvent::class, \App\Policies\ExpressEventPolicy::class);
         \Illuminate\Support\Facades\Gate::policy(\App\Models\BoothSessionHpp::class, \App\Policies\BoothSessionHppPolicy::class);
+        \Illuminate\Support\Facades\Gate::policy(\App\Models\Invoice::class, \App\Policies\InvoicePolicy::class);
 
         \App\Models\Invoice::observe(\App\Observers\InvoiceObserver::class);
 

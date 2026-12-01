@@ -267,8 +267,13 @@
         <tr>
             <td style="font-weight: bold;">Tanggal Cetak</td>
             <td>: {{ $tanggalCetak }}</td>
-            <td></td>
-            <td></td>
+            @if (filled($transactionType ?? null))
+                <td style="font-weight: bold; text-align: right;">Jenis Transaksi :</td>
+                <td style="text-align: right;">{{ $transactionTypeLabel ?? 'Semua Transaksi' }}</td>
+            @else
+                <td></td>
+                <td></td>
+            @endif
         </tr>
     </table>
 

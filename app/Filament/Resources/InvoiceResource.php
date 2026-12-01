@@ -31,15 +31,23 @@ class InvoiceResource extends Resource
 
     protected static ?string $navigationIcon = 'heroicon-o-document-text';
 
+    public static function shouldRegisterNavigation(): bool
+    {
+        return static::canAccess();
+    }
+
     public static function canAccess(): bool
     {
-        /** @var \App\Models\Karyawan $user */
         $user = auth()->user();
-        return $user && (
-            $user->role_id === 'R01' ||
-            $user->role_id === 'R06' ||
-            $user->hasRole(['Admin', 'admin', 'CEO', 'ceo'])
-        );
+
+        if (! $user instanceof \App\Models\Karyawan) {
+            return false;
+        }
+
+        return $user->isAdminOrSuperAdmin()
+            || $user->role_id === 'R06'
+            || $user->hasAnyNormalizedRole(['ceo'])
+            || $user->can('view_any_invoice');
     }
 
     protected static ?string $navigationGroup = 'Invoice';
@@ -401,14 +409,17 @@ class InvoiceResource extends Resource
                         ->label('Download PDF')
                         ->icon('heroicon-o-document-arrow-down')
                         ->url(fn(Invoice $record) => route('invoice.pdf', $record))
-                        ->openUrlInNewTab(),
+                        ->openUrlInNewTab()
+                        ->authorize(fn(Invoice $record): bool => static::canView($record))
+                        ->visible(fn(Invoice $record): bool => static::canView($record)),
                     Action::make('markAsPaid')
                         ->label('Mark as Paid')
                         ->icon('heroicon-o-check-circle')
                         ->color('success')
                         ->requiresConfirmation()
+                        ->authorize(fn(Invoice $record): bool => static::canEdit($record))
                         ->action(fn(Invoice $record) => $record->update(['status' => 'Lunas']))
-                        ->visible(fn(Invoice $record) => $record->status !== 'Lunas'),
+                        ->visible(fn(Invoice $record): bool => $record->status !== 'Lunas' && static::canEdit($record)),
                     DeleteAction::make(),
                 ]),
             ])

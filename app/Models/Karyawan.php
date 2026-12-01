@@ -83,6 +83,39 @@ class Karyawan extends Authenticable implements FilamentUser, HasName
     return $this->role_id === 'R01' || $this->hasRole(['Admin', 'admin', 'Super Admin', 'super_admin']);
   }
 
+  /**
+   * Check whether the employee has any normalized role name via direct role relation or Spatie roles.
+   *
+   * @param  array<int, string>  $allowedRoles
+   */
+  public function hasAnyNormalizedRole(array $allowedRoles): bool
+  {
+    $normalizedTargets = array_map(
+      static fn (string $role): string => strtolower(trim($role)),
+      $allowedRoles
+    );
+
+    $directRole = strtolower(trim((string) ($this->role?->name ?? '')));
+    if ($directRole !== '' && in_array($directRole, $normalizedTargets, true)) {
+      return true;
+    }
+
+    return $this->roles->contains(function ($role) use ($normalizedTargets): bool {
+      $roleName = strtolower(trim((string) ($role->name ?? '')));
+
+      return $roleName !== '' && in_array($roleName, $normalizedTargets, true);
+    });
+  }
+
+  /**
+   * Determine whether the employee holds an Admin or Super Admin role.
+   */
+  public function isAdminOrSuperAdmin(): bool
+  {
+    return $this->role_id === 'R01'
+      || $this->hasAnyNormalizedRole(['admin', 'super admin', 'super_admin', 'superadmin']);
+  }
+
   public function getFilamentName(): string
   {
     return $this->nama_lengkap;

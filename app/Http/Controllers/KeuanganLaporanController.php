@@ -43,17 +43,24 @@ class KeuanganLaporanController extends Controller
                 ? (FinancialAccount::find($accountId)?->name ?? 'Semua Akun')
                 : 'Semua Akun';
 
+            $requestedTransactionType = $request->query('transaction_type');
+            $transactionType = $service->normalizeTransactionType(
+                is_scalar($requestedTransactionType) ? (string) $requestedTransactionType : null
+            );
+            $transactionTypeLabel = $service->transactionTypeLabel($transactionType);
+
             $format = (string) $request->query('format', 'detail');
 
             if ($format === 'laba_rugi') {
-                return $this->cetakLabaRugi($service, $period, $accountId, $accountName);
+                return $this->cetakLabaRugi($service, $period, $accountId, $accountName, $transactionType, $transactionTypeLabel);
             }
 
-            return $this->cetakDetail($service, $period, $accountId, $accountName);
+            return $this->cetakDetail($service, $period, $accountId, $accountName, $transactionType, $transactionTypeLabel);
         } catch (\Throwable $th) {
             Log::error('Gagal mencetak laporan keuangan Photomate: ' . $th->getMessage(), [
                 'periode' => $request->query('periode'),
                 'account_id' => $request->query('account_id'),
+                'transaction_type' => $request->query('transaction_type'),
                 'format' => $request->query('format'),
             ]);
 
@@ -68,10 +75,12 @@ class KeuanganLaporanController extends Controller
         KeuanganService $service,
         array $period,
         ?int $accountId,
-        string $accountName
+        string $accountName,
+        ?string $transactionType = null,
+        string $transactionTypeLabel = 'Semua Transaksi'
     ) {
         $transactions = $service
-            ->transactionsForReport($period['start'], $period['end'], null, $accountId)
+            ->transactionsForReport($period['start'], $period['end'], null, $accountId, $transactionType)
             ->get();
 
         $income = (int) $transactions
@@ -85,6 +94,7 @@ class KeuanganLaporanController extends Controller
         $pdf = Pdf::loadView('pdf.keuangan-laporan', [
             'period' => $period,
             'accountName' => $accountName,
+            'transactionTypeLabel' => $transactionTypeLabel,
             'summary' => [
                 'income' => $income,
                 'expense' => $expense,
@@ -122,9 +132,11 @@ class KeuanganLaporanController extends Controller
         KeuanganService $service,
         array $period,
         ?int $accountId,
-        string $accountName
+        string $accountName,
+        ?string $transactionType = null,
+        string $transactionTypeLabel = 'Semua Transaksi'
     ) {
-        $data = $service->labaRugiReport($period['start'], $period['end'], $accountId, true);
+        $data = $service->labaRugiReport($period['start'], $period['end'], $accountId, true, $transactionType);
 
         $tanggalCetak = now()->day . ' '
             . MonthHelper::formatPeriod((int) now()->month, (int) now()->year);
@@ -132,6 +144,8 @@ class KeuanganLaporanController extends Controller
         $pdf = Pdf::loadView('pdf.keuangan-laba-rugi', [
             'period' => $period,
             'accountName' => $accountName,
+            'transactionType' => $transactionType,
+            'transactionTypeLabel' => $transactionTypeLabel,
             'pendapatanRows' => $data['pendapatan']['rows'],
             'pendapatanLain' => [],
             'totalPendapatan' => $data['pendapatan']['total'],

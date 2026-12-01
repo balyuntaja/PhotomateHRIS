@@ -60,6 +60,7 @@ class KeuanganReport extends Page implements HasForms, HasTable
         $this->form->fill([
             'periode' => KeuanganService::DEFAULT_PRESET,
             'account_id' => null,
+            'transaction_type' => KeuanganService::TRANSACTION_TYPE_ALL,
         ]);
     }
 
@@ -95,13 +96,20 @@ class KeuanganReport extends Page implements HasForms, HasTable
                         ->all())
                     ->placeholder('Semua Akun')
                     ->live(),
+
+                Forms\Components\Select::make('transaction_type')
+                    ->label('Jenis Transaksi')
+                    ->options(fn (): array => app(KeuanganService::class)->transactionTypeOptions())
+                    ->default(KeuanganService::TRANSACTION_TYPE_ALL)
+                    ->selectablePlaceholder(false)
+                    ->live(),
             ])
             ->statePath('data')
-            ->columns(4);
+            ->columns(['default' => 1, 'md' => 3]);
     }
 
     /**
-     * @return array{period: array{preset: string, start: \Illuminate\Support\Carbon, end: \Illuminate\Support\Carbon, label: string}, accountId: ?int, accountName: string}
+     * @return array{period: array{preset: string, start: \Illuminate\Support\Carbon, end: \Illuminate\Support\Carbon, label: string}, accountId: ?int, accountName: string, transactionType: ?string, transactionTypeLabel: string}
      */
     protected function resolveReportFilters(): array
     {
@@ -118,12 +126,19 @@ class KeuanganReport extends Page implements HasForms, HasTable
             ? FinancialAccount::query()->whereKey($requestedAccountId)->value('id')
             : null;
 
+        $requestedTransactionType = is_scalar($this->data['transaction_type'] ?? null)
+            ? (string) $this->data['transaction_type']
+            : null;
+        $transactionType = $service->normalizeTransactionType($requestedTransactionType);
+
         return [
             'period' => $period,
             'accountId' => $accountId,
             'accountName' => $accountId
                 ? (FinancialAccount::find($accountId)?->name ?? 'Semua Akun')
                 : 'Semua Akun',
+            'transactionType' => $transactionType,
+            'transactionTypeLabel' => $service->transactionTypeLabel($transactionType),
         ];
     }
 
@@ -138,11 +153,14 @@ class KeuanganReport extends Page implements HasForms, HasTable
             'period' => $filters['period'],
             'accountId' => $filters['accountId'],
             'accountName' => $filters['accountName'],
+            'transactionType' => $filters['transactionType'],
+            'transactionTypeLabel' => $filters['transactionTypeLabel'],
             'summary' => app(KeuanganService::class)->summary(
                 $filters['period']['start'],
                 $filters['period']['end'],
                 null,
                 $filters['accountId'],
+                $filters['transactionType'],
             ),
         ];
     }
@@ -209,7 +227,7 @@ class KeuanganReport extends Page implements HasForms, HasTable
             ])
             ->defaultSort('transaction_date', 'desc')
             ->emptyStateHeading('Belum ada transaksi pada periode ini.')
-            ->emptyStateDescription('Ubah periode atau akun pada filter di atas untuk melihat transaksi lainnya.')
+            ->emptyStateDescription('Ubah periode, akun, atau jenis transaksi pada filter di atas untuk melihat transaksi lainnya.')
             ->emptyStateIcon('heroicon-o-wallet');
     }
 
@@ -218,7 +236,13 @@ class KeuanganReport extends Page implements HasForms, HasTable
         $filters = $this->resolveReportFilters();
 
         return app(KeuanganService::class)
-            ->baseQuery($filters['period']['start'], $filters['period']['end'], null, $filters['accountId'])
+            ->baseQuery(
+                $filters['period']['start'],
+                $filters['period']['end'],
+                null,
+                $filters['accountId'],
+                $filters['transactionType'],
+            )
             ->with(['category', 'parentCategory', 'account', 'paymentMethod', 'submitter', 'creator', 'cabang']);
     }
 
@@ -241,6 +265,7 @@ class KeuanganReport extends Page implements HasForms, HasTable
                             $report['period']['end'],
                             null,
                             $report['accountId'],
+                            $report['transactionType'],
                         )
                         ->get();
 
@@ -276,21 +301,24 @@ class KeuanganReport extends Page implements HasForms, HasTable
                 ->modalSubmitAction(false)
                 ->modalCancelActionLabel('Tutup')
                 ->modalContent(fn () => view('filament.pages.actions.keuangan-cetak-pdf-modal', [
-                    'paramsDetail' => [
-                        'format' => 'detail',
-                        'periode' => $this->data['periode'] ?? KeuanganService::DEFAULT_PRESET,
-                        'dari' => $this->data['dari'] ?? null,
-                        'sampai' => $this->data['sampai'] ?? null,
-                        'account_id' => $this->data['account_id'] ?? null,
-                    ],
-                    'paramsLabaRugi' => [
-                        'format' => 'laba_rugi',
-                        'periode' => $this->data['periode'] ?? KeuanganService::DEFAULT_PRESET,
-                        'dari' => $this->data['dari'] ?? null,
-                        'sampai' => $this->data['sampai'] ?? null,
-                        'account_id' => $this->data['account_id'] ?? null,
-                    ],
+                    'paramsDetail' => $this->pdfQueryParams('detail'),
+                    'paramsLabaRugi' => $this->pdfQueryParams('laba_rugi'),
                 ])),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function pdfQueryParams(string $format): array
+    {
+        return [
+            'format' => $format,
+            'periode' => $this->data['periode'] ?? KeuanganService::DEFAULT_PRESET,
+            'dari' => $this->data['dari'] ?? null,
+            'sampai' => $this->data['sampai'] ?? null,
+            'account_id' => $this->data['account_id'] ?? null,
+            'transaction_type' => $this->data['transaction_type'] ?? KeuanganService::TRANSACTION_TYPE_ALL,
         ];
     }
 }

@@ -182,7 +182,8 @@
 
     <div class="meta-info">
         <strong>Periode:</strong> {{ $period['label'] }}<br>
-        <strong>Akun:</strong> {{ $accountName }}
+        <strong>Akun:</strong> {{ $accountName }}<br>
+        <strong>Jenis Transaksi:</strong> {{ $transactionTypeLabel ?? 'Semua Transaksi' }}
     </div>
 
     <h2>Ringkasan</h2>

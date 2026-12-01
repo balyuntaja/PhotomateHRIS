@@ -30,11 +30,15 @@ class ListInvoices extends ListRecords
 
     public function toggleUpcomingEvents(): void
     {
+        $this->authorizeInvoiceAccess();
+
         $this->showAllUpcomingEvents = ! $this->showAllUpcomingEvents;
     }
 
     public function openStatusModal(string $status): void
     {
+        $this->authorizeInvoiceAccess();
+
         if (! in_array($status, InvoiceSummaryService::SUMMARY_STATUSES, true)) {
             return;
         }
@@ -47,6 +51,11 @@ class ListInvoices extends ListRecords
     {
         $this->selectedPaymentStatus = null;
         $this->statusModalSearch = '';
+    }
+
+    private function authorizeInvoiceAccess(): void
+    {
+        abort_unless(static::getResource()::canAccess(), 403);
     }
 
     /**
