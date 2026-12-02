@@ -8,7 +8,6 @@ use App\Models\FinancialAccount;
 use App\Models\FinancialCategory;
 use App\Models\FinancialParentCategory;
 use App\Models\FinancialParty;
-use App\Models\FinancialPaymentMethod;
 use App\Models\FinancialTransaction;
 use App\Models\Karyawan;
 use App\Services\ExpressRekapService;
@@ -160,18 +159,6 @@ class FinancialTransactionResource extends Resource
                             'exists' => 'Akun tidak valid.',
                         ]),
 
-                    Forms\Components\Select::make('payment_method_id')
-                        ->label('Metode Pembayaran')
-                        ->options(fn (): array => FinancialPaymentMethod::query()
-                            ->active()
-                            ->orderBy('name')
-                            ->pluck('name', 'id')
-                            ->all())
-                        ->default(fn (): ?int => FinancialPaymentMethod::query()->where('name', 'Cash')->value('id'))
-                        ->searchable()
-                        ->required()
-                        ->validationMessages(['required' => 'Metode pembayaran wajib dipilih.']),
-
                     Forms\Components\TextInput::make('recording_info_name')
                         ->label('Dibayarkan / Disubmit Oleh')
                         ->placeholder('Nama pihak pembayar / penerima / submitter')
@@ -179,8 +166,7 @@ class FinancialTransactionResource extends Resource
                         ->datalist(fn (): array => array_values(array_unique(array_filter(array_merge(
                             FinancialParty::query()->active()->orderBy('name')->pluck('name')->all(),
                             Karyawan::query()->orderBy('nama_lengkap')->pluck('nama_lengkap')->all()
-                        )))))
-                        ->columnSpanFull(),
+                        ))))),
 
                     Forms\Components\Textarea::make('description')
                         ->label('Deskripsi')
@@ -320,10 +306,6 @@ class FinancialTransactionResource extends Resource
 
                     Infolists\Components\TextEntry::make('transaction_date_label')
                         ->label('Tanggal'),
-
-                    Infolists\Components\TextEntry::make('payment_method_label')
-                        ->label('Metode Pembayaran')
-                        ->placeholder('-'),
 
                     Infolists\Components\TextEntry::make('account.name')
                         ->label('Akun')
@@ -468,11 +450,6 @@ class FinancialTransactionResource extends Resource
                     ->sortable()
                     ->searchable(),
 
-                Tables\Columns\TextColumn::make('payment_method_label')
-                    ->label('Metode')
-                    ->placeholder('-')
-                    ->toggleable(),
-
                 Tables\Columns\TextColumn::make('source_type')
                     ->label('Sumber')
                     ->badge()
@@ -528,12 +505,6 @@ class FinancialTransactionResource extends Resource
                 Tables\Filters\SelectFilter::make('category_id')
                     ->label('Sub Kategori')
                     ->relationship('category', 'name')
-                    ->searchable()
-                    ->preload(),
-
-                Tables\Filters\SelectFilter::make('payment_method_id')
-                    ->label('Metode Pembayaran')
-                    ->relationship('paymentMethod', 'name')
                     ->searchable()
                     ->preload(),
 

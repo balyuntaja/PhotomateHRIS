@@ -825,12 +825,14 @@ class KeuanganTransactionTest extends TestCase
             'category.name',
             'description',
             'amount',
-            'payment_method_label',
             'source_type',
             'recording_info_name',
             'evidence_path',
             'creator.nama_lengkap',
         ], $columns);
+
+        $component->assertTableColumnDoesNotExist('payment_method_label');
+        $this->assertNull($component->instance()->getTable()->getFilter('payment_method_id'));
 
         // Search, sorting, and filter remain functional
         $component->searchTable('Pendapatan event uji urutan kolom')
@@ -839,6 +841,70 @@ class KeuanganTransactionTest extends TestCase
             ->searchTable('')
             ->sortTable('amount', 'desc')
             ->assertCanSeeTableRecords([$income, $expense], inOrder: true);
+    }
+
+    public function test_metode_pembayaran_dihilangkan_dari_transaksi_keuangan_detail_dan_edit_transaksi(): void
+    {
+        $this->actingAs($this->managerFinance);
+
+        $tanpaMetode = FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 250000,
+            'category_id' => $this->expenseCategory->id,
+            'account_id' => $this->expressAccount->id,
+            'payment_method_id' => null,
+            'transaction_date' => Carbon::today()->toDateString(),
+            'description' => 'Transaksi manual tanpa metode',
+        ]);
+
+        $denganMetodeLama = $this->makeTransaction(350000, $this->incomeCategory->id);
+
+        $table = Livewire::test(ListFinancialTransactions::class)
+            ->assertSuccessful()
+            ->assertCanSeeTableRecords([$tanpaMetode, $denganMetodeLama])
+            ->assertTableColumnDoesNotExist('payment_method_label')
+            ->assertDontSee('Metode Pembayaran');
+
+        $this->assertNull($table->instance()->getTable()->getFilter('payment_method_id'));
+
+        // Modal Detail Transaksi tidak menampilkan Metode Pembayaran
+        Livewire::test(ListFinancialTransactions::class)
+            ->mountTableAction('view', $denganMetodeLama)
+            ->assertTableActionMounted('view')
+            ->assertDontSee('Metode Pembayaran');
+
+        // Modal Edit Transaksi tidak menampilkan field Metode Pembayaran dan tetap bisa menyimpan
+        $editTanpaMetode = Livewire::test(ListFinancialTransactions::class)
+            ->mountTableAction('edit', $tanpaMetode)
+            ->assertTableActionMounted('edit')
+            ->assertDontSee('Metode Pembayaran');
+
+        $this->assertArrayNotHasKey(
+            'payment_method_id',
+            $editTanpaMetode->instance()->getMountedTableActionForm()->getFlatFields()
+        );
+
+        $editTanpaMetode
+            ->setTableActionData([
+                'amount' => '275.000',
+                'description' => 'Diubah tanpa metode pembayaran',
+            ])
+            ->callMountedTableAction()
+            ->assertHasNoTableActionErrors();
+
+        $this->assertSame(275000, $tanpaMetode->fresh()->amount);
+        $this->assertSame('Diubah tanpa metode pembayaran', $tanpaMetode->fresh()->description);
+        $this->assertNull($tanpaMetode->fresh()->payment_method_id);
+
+        // Edit transaksi lama tetap mempertahankan payment_method_id historis di database tanpa field UI-nya
+        Livewire::test(ListFinancialTransactions::class)
+            ->callTableAction('edit', $denganMetodeLama, [
+                'amount' => '400.000',
+            ])
+            ->assertHasNoTableActionErrors();
+
+        $this->assertSame(400000, $denganMetodeLama->fresh()->amount);
+        $this->assertSame($this->cash->id, $denganMetodeLama->fresh()->payment_method_id);
     }
 
     protected function makeTransaction(
