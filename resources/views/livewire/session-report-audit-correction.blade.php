@@ -7,7 +7,7 @@
                         Riwayat Koreksi Audit
                     </h3>
                     <p class="text-[11px] text-gray-500 dark:text-gray-400">
-                        Catatan audit resmi atas penyesuaian Total Sesi dan Total Lembar oleh Super Admin.
+                        Catatan audit resmi atas penyesuaian Total Sesi dan Total Lembar oleh Admin / Super Admin.
                     </p>
                 </div>
 
@@ -64,7 +64,7 @@
                                 <th class="px-3 py-2 whitespace-nowrap">No. Rekap</th>
                                 <th class="px-3 py-2 text-center whitespace-nowrap">Total Sesi</th>
                                 <th class="px-3 py-2 text-center whitespace-nowrap">Total Lembar</th>
-                                <th class="px-3 py-2 whitespace-nowrap">Super Admin</th>
+                                <th class="px-3 py-2 whitespace-nowrap">Oleh</th>
                                 <th class="px-3 py-2">Alasan Koreksi</th>
                             </tr>
                         </thead>

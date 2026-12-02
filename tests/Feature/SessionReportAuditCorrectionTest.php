@@ -184,7 +184,7 @@ class SessionReportAuditCorrectionTest extends TestCase
         $this->rekapPerbulanService = app(RekapPerbulanService::class);
     }
 
-    public function test_role_authorization_permits_only_super_admin_and_blocks_admin_supervisor_and_crew(): void
+    public function test_role_authorization_permits_admin_and_super_admin_and_blocks_supervisor_and_crew(): void
     {
         $this->travelTo('2026-11-28 10:00:00');
         $report = $this->createApprovedTransactionReport(
@@ -196,27 +196,59 @@ class SessionReportAuditCorrectionTest extends TestCase
             eventName: 'Audit Auth Expo',
         );
 
-        // Super Admin: diizinkan penuh dan melihat tombol Edit Koreksi Audit
-        $this->actingAs($this->superAdmin);
-        $this->assertTrue(Gate::allows('correctAuditTotals', $report));
-        $this->assertTrue($this->superAdmin->hasPermissionTo('correct_session_report_audit'));
+        // User Admin R01 murni (tanpa Spatie model_has_roles) juga harus diizinkan seperti pola production
+        $adminR01Only = Karyawan::create([
+            'karyawan_id' => 'AD002',
+            'role_id' => $this->adminRole->role_id,
+            'perusahaan_id' => $this->perusahaan->perusahaan_id,
+            'cabang_id' => $this->expressCanonical->cabang_id,
+            'nama_lengkap' => 'Admin R01 Tanpa Spatie',
+            'nik' => '9300000000000099',
+            'email' => 'admin-r01@photomate.id',
+            'password' => bcrypt('password'),
+            'tanggal_lahir' => '1995-01-01',
+            'jenis_kelamin' => 'Laki-laki',
+            'alamat' => 'Malang',
+            'status_akun' => 'Aktif',
+        ]);
 
-        Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
-            ->assertSuccessful()
-            ->assertSee('Edit Koreksi Audit');
+        // Super Admin dan Admin: diizinkan penuh dan melihat tombol Edit Koreksi Audit
+        foreach ([$this->superAdmin, $this->admin, $adminR01Only] as $authorizedUser) {
+            $this->actingAs($authorizedUser);
+            $this->assertTrue(Gate::allows('correctAuditTotals', $report));
 
+            Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
+                ->assertSuccessful()
+                ->assertSee('Edit Koreksi Audit');
+
+            Livewire::test(ListSessionHistories::class)
+                ->assertSuccessful()
+                ->assertTableActionVisible('edit_koreksi_audit', $report)
+                ->assertTableActionVisible('detail', $report);
+        }
+
+        // Admin R01 harus dapat menyimpan koreksi audit langsung lewat UI History
+        $this->actingAs($this->admin);
         Livewire::test(ListSessionHistories::class)
-            ->assertSuccessful()
-            ->assertTableActionVisible('edit_koreksi_audit', $report)
-            ->assertTableActionVisible('detail', $report);
+            ->callTableAction('edit_koreksi_audit', $report, [
+                'new_total_sessions' => 11,
+                'new_total_sheets' => 13,
+                'reason' => 'Koreksi oleh role Admin',
+            ])
+            ->assertHasNoTableActionErrors()
+            ->assertNotified('Koreksi audit berhasil disimpan.');
 
-        // Admin, Supervisor, dan Karyawan: dapat melihat detail, tetapi DILARANG koreksi di UI & backend
-        foreach ([$this->admin, $this->supervisor, $this->crew] as $nonSuperAdmin) {
-            $this->actingAs($nonSuperAdmin);
+        $report->refresh();
+        $this->assertSame(11, $report->totalSessionCount());
+        $this->assertSame(13, $report->totalSheetCount());
+        $this->assertSame(1, AuditCorrectionModel::count());
+
+        // Supervisor dan Karyawan: dapat melihat detail, tetapi DILARANG koreksi di UI & backend
+        foreach ([$this->supervisor, $this->crew] as $unauthorizedUser) {
+            $this->actingAs($unauthorizedUser);
 
             $this->assertFalse(Gate::allows('correctAuditTotals', $report));
 
-            // Admin bahkan tidak diizinkan meski seluruh permission admin terpasang
             Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
                 ->assertSuccessful()
                 ->assertDontSee('Edit Koreksi Audit')
@@ -230,18 +262,18 @@ class SessionReportAuditCorrectionTest extends TestCase
                 ->assertTableActionVisible('detail', $report);
 
             try {
-                $this->auditService->correctTotals($report, $nonSuperAdmin, 12, 14, 'Percobaan tidak sah');
-                $this->fail('Seharusnya melempar AuthorizationException untuk role ' . $nonSuperAdmin->role?->name);
+                $this->auditService->correctTotals($report, $unauthorizedUser, 12, 14, 'Percobaan tidak sah');
+                $this->fail('Seharusnya melempar AuthorizationException untuk role ' . $unauthorizedUser->role?->name);
             } catch (AuthorizationException $e) {
-                $this->assertStringContainsString('Super Admin', $e->getMessage());
+                $this->assertStringContainsString('Admin', $e->getMessage());
             }
         }
 
-        // Data tetap tidak berubah setelah seluruh percobaan penolakan
+        // Data tetap di angka terakhir yang sah (11 sesi / 13 lembar)
         $report->refresh();
-        $this->assertSame(10, $report->totalSessionCount());
-        $this->assertSame(12, $report->totalSheetCount());
-        $this->assertSame(0, AuditCorrectionModel::count());
+        $this->assertSame(11, $report->totalSessionCount());
+        $this->assertSame(13, $report->totalSheetCount());
+        $this->assertSame(1, AuditCorrectionModel::count());
     }
 
     public function test_independent_and_combined_corrections_higher_lower_zero_and_approved_preservation(): void
@@ -357,8 +389,8 @@ class SessionReportAuditCorrectionTest extends TestCase
         $this->assertSame('SR-20261130-001', $corrections[0]->report_number);
         $this->assertNotNull($corrections[0]->corrected_at);
 
-        // Non-Super Admin masih dapat melihat Riwayat Koreksi Audit pada Detail Rekap Sesi
-        $this->actingAs($this->admin);
+        // Role non-Admin (Supervisor) tetap dapat melihat Riwayat Koreksi Audit pada Detail Rekap Sesi tanpa tombol edit
+        $this->actingAs($this->supervisor);
         Livewire::test(ViewSessionReport::class, ['record' => $report->id])
             ->assertSuccessful()
             ->assertSee('Riwayat Koreksi Audit')

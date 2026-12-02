@@ -146,7 +146,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
     {
         $report = SessionReport::with(['cabang'])->findOrFail($this->reportId);
 
-        if (! $this->authorizeAuditCorrection($report, 'Hanya Super Admin yang dapat melakukan koreksi audit total sesi dan lembar.')) {
+        if (! $this->authorizeAuditCorrection($report, 'Hanya Admin atau Super Admin yang dapat melakukan koreksi audit total sesi dan lembar.')) {
             return;
         }
 
@@ -168,7 +168,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
         $user = Auth::user();
         $report = SessionReport::with(['cabang'])->findOrFail($this->reportId);
 
-        if (! $user instanceof Karyawan || ! $this->authorizeAuditCorrection($report, 'Hanya Super Admin yang dapat menyimpan koreksi audit total sesi dan lembar.')) {
+        if (! $user instanceof Karyawan || ! $this->authorizeAuditCorrection($report, 'Hanya Admin atau Super Admin yang dapat menyimpan koreksi audit total sesi dan lembar.')) {
             return;
         }
 

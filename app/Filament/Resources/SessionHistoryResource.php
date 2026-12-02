@@ -282,7 +282,7 @@ class SessionHistoryResource extends Resource
                     ->authorize('correctAuditTotals')
                     ->visible(fn (SessionReport $record): bool => Gate::allows('correctAuditTotals', $record))
                     ->modalHeading(fn (SessionReport $record): string => 'Edit Koreksi Audit #' . $record->report_number)
-                    ->modalDescription('Khusus Super Admin: koreksi Total Sesi dan Total Lembar akan disinkronkan secara otomatis ke Manajemen HPP dan Inventory tanpa mengubah nominal pendapatan atau histori approval.')
+                    ->modalDescription('Khusus Admin & Super Admin: koreksi Total Sesi dan Total Lembar akan disinkronkan secara otomatis ke Manajemen HPP dan Inventory tanpa mengubah nominal pendapatan atau histori approval.')
                     ->modalWidth('lg')
                     ->modalSubmitActionLabel('Simpan Koreksi')
                     ->fillForm(fn (SessionReport $record): array => SessionReportAuditCorrection::initialFormState($record))

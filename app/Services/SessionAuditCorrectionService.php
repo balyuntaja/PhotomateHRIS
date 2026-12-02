@@ -34,8 +34,9 @@ class SessionAuditCorrectionService
         int $newTotalSheets,
         string $reason,
     ): SessionReport {
-        if (! $actor->isStrictSuperAdmin() || Gate::forUser($actor)->denies('correctAuditTotals', $report)) {
-            throw new AuthorizationException('Hanya Super Admin yang memiliki hak akses untuk mengoreksi total sesi dan total lembar audit.');
+        if ((! $actor->isAdminOrSuperAdmin() && ! $actor->can('correct_session_report_audit'))
+            || Gate::forUser($actor)->denies('correctAuditTotals', $report)) {
+            throw new AuthorizationException('Hanya Admin atau Super Admin yang memiliki hak akses untuk mengoreksi total sesi dan total lembar audit.');
         }
 
         $errors = [];

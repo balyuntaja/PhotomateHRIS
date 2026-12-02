@@ -89,11 +89,11 @@ class Karyawan extends Authenticable implements FilamentUser, HasName
    */
   public function isStrictSuperAdmin(): bool
   {
-    if ($this->hasAnyNormalizedRole(['super admin', 'super_admin', 'superadmin'])) {
+    if ($this->hasAnyNormalizedRole(['super admin', 'super_admin', 'super-admin', 'superadmin'])) {
       return true;
     }
 
-    return $this->hasRole(['Super Admin', 'super_admin', 'superadmin']);
+    return $this->hasRole(['Super Admin', 'super_admin', 'super-admin', 'superadmin']);
   }
 
   /**
@@ -126,7 +126,7 @@ class Karyawan extends Authenticable implements FilamentUser, HasName
   public function isAdminOrSuperAdmin(): bool
   {
     return $this->role_id === 'R01'
-      || $this->hasAnyNormalizedRole(['admin', 'super admin', 'super_admin', 'superadmin']);
+      || $this->hasAnyNormalizedRole(['admin', 'super admin', 'super_admin', 'super-admin', 'superadmin']);
   }
 
   public function getFilamentName(): string
