@@ -282,11 +282,11 @@ class SessionHistoryResource extends Resource
                     ->authorize('correctAuditTotals')
                     ->visible(fn (SessionReport $record): bool => Gate::allows('correctAuditTotals', $record))
                     ->modalHeading(fn (SessionReport $record): string => 'Edit Koreksi Audit #' . $record->report_number)
-                    ->modalDescription('Khusus Admin & Super Admin: koreksi Total Sesi dan Total Lembar akan disinkronkan secara otomatis ke Manajemen HPP dan Inventory tanpa mengubah nominal pendapatan atau histori approval.')
-                    ->modalWidth('lg')
+                    ->modalDescription('Khusus Admin & Super Admin: koreksi Total Sesi dan Total Lembar (serta nominal otomatis per transaksi khusus Newspaper Janus) disinkronkan secara atomik ke Keuangan, HPP, dan Inventory tanpa duplikasi.')
+                    ->modalWidth(fn (SessionReport $record): string => SessionReportAuditCorrection::usesJanusTransactionCorrection($record) ? '5xl' : 'lg')
                     ->modalSubmitActionLabel('Simpan Koreksi')
                     ->fillForm(fn (SessionReport $record): array => SessionReportAuditCorrection::initialFormState($record))
-                    ->form(fn (): array => SessionReportAuditCorrection::formSchema())
+                    ->form(fn (SessionReport $record): array => SessionReportAuditCorrection::formSchema($record))
                     ->action(function (SessionReport $record, array $data, $livewire): void {
                         /** @var Karyawan|null $user */
                         $user = Auth::user();
@@ -294,13 +294,16 @@ class SessionHistoryResource extends Resource
                             throw new AuthorizationException('Sesi pengguna tidak valid.');
                         }
 
+                        $payload = SessionReportAuditCorrection::extractSubmissionPayload($record, $data);
+
                         try {
                             $updated = app(SessionAuditCorrectionService::class)->correctTotals(
                                 $record,
                                 $user,
                                 (int) ($data['new_total_sessions'] ?? 0),
-                                (int) ($data['new_total_sheets'] ?? 0),
+                                $payload['sheets'],
                                 (string) ($data['reason'] ?? ''),
+                                $payload['transaction_sheets'],
                             );
 
                             Notification::make()

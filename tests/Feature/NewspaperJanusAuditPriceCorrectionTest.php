@@ -1,0 +1,556 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\Pages\KeuanganReport;
+use App\Filament\Resources\SessionHistoryResource\Pages\ListSessionHistories;
+use App\Filament\Resources\SessionReportResource\Pages\ViewSessionReport;
+use App\Livewire\SessionReportAuditCorrection;
+use App\Models\BoothHppAuditLog;
+use App\Models\BoothSessionHpp;
+use App\Models\Cabang;
+use App\Models\FinancialAccount;
+use App\Models\FinancialAuditLog;
+use App\Models\FinancialCategory;
+use App\Models\FinancialParentCategory;
+use App\Models\FinancialTransaction;
+use App\Models\InventoryItem;
+use App\Models\InventoryStock;
+use App\Models\InventoryTransaction;
+use App\Models\Karyawan;
+use App\Models\Permission;
+use App\Models\Perusahaan;
+use App\Models\PricingSetting;
+use App\Models\Role;
+use App\Models\SessionReport;
+use App\Models\SessionReportAuditCorrection as AuditCorrectionModel;
+use App\Models\SessionTransaction;
+use App\Services\BoothHppService;
+use App\Services\InventoryService;
+use App\Services\KeuanganService;
+use App\Services\RekapPerbulanService;
+use App\Services\SessionAuditCorrectionService;
+use App\Services\SessionReportFinancialService;
+use App\Services\SessionReportInventoryService;
+use App\Services\SessionWorkflowService;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Livewire\Livewire;
+use Mockery;
+use RuntimeException;
+use Spatie\Permission\PermissionRegistrar;
+use Tests\TestCase;
+
+class NewspaperJanusAuditPriceCorrectionTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected Perusahaan $perusahaan;
+
+    protected Cabang $janusCabang;
+
+    protected Cabang $golioCabang;
+
+    protected Cabang $expressCanonical;
+
+    protected Cabang $expressSharingProfit;
+
+    protected Role $superAdminRole;
+
+    protected Role $adminRole;
+
+    protected Role $supervisorRole;
+
+    protected Role $crewRole;
+
+    protected Karyawan $superAdmin;
+
+    protected Karyawan $admin;
+
+    protected Karyawan $supervisor;
+
+    protected Karyawan $crew;
+
+    protected InventoryItem $photoPaper;
+
+    protected FinancialAccount $janusAccount;
+
+    protected SessionWorkflowService $workflowService;
+
+    protected SessionAuditCorrectionService $auditService;
+
+    protected BoothHppService $boothHppService;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+        PricingSetting::firstOrCreate(
+            ['is_active' => true],
+            [
+                'name' => 'Standard Pricing',
+                'base_price' => 30000,
+                'additional_session_price' => 15000,
+                'effective_from' => '2026-01-01',
+                'is_active' => true,
+            ],
+        );
+
+        $this->perusahaan = Perusahaan::create([
+            'perusahaan_id' => 'P0001',
+            'nama_perusahaan' => 'Photomate Indonesia',
+            'email' => 'info@photomate.id',
+            'nomor_telepon' => '08123456789',
+            'jam_masuk' => '08:00',
+            'jam_pulang' => '17:00',
+        ]);
+
+        $this->expressCanonical = $this->makeBranch('C0003', 'Photomate Express');
+        $this->janusCabang = $this->makeBranch('C0004', 'Newspaper Janus');
+        $this->golioCabang = $this->makeBranch('C0006', 'Golio');
+        $this->expressSharingProfit = $this->makeBranch('C0008', 'Express Sharing Profit');
+
+        $this->janusAccount = FinancialAccount::firstOrCreate(
+            ['name' => 'Janus'],
+            ['is_active' => true, 'sort_order' => 1]
+        );
+        FinancialAccount::firstOrCreate(
+            ['name' => 'Photomate Express'],
+            ['is_active' => true, 'sort_order' => 2]
+        );
+        FinancialAccount::firstOrCreate(
+            ['name' => 'Golio'],
+            ['is_active' => true, 'sort_order' => 3]
+        );
+
+        $parentIncome = FinancialParentCategory::firstOrCreate(
+            ['name' => FinancialParentCategory::NAME_INCOME],
+            ['is_active' => true]
+        );
+        FinancialCategory::firstOrCreate(
+            ['name' => SessionReportFinancialService::CATEGORY_NAME, 'transaction_type' => FinancialCategory::TYPE_INCOME],
+            ['parent_category_id' => $parentIncome->id, 'is_active' => true]
+        );
+
+        $this->superAdminRole = Role::firstOrCreate(['name' => 'Super Admin', 'guard_name' => 'web'], ['role_id' => 'R09']);
+        $this->adminRole = Role::firstOrCreate(['name' => 'Admin', 'guard_name' => 'web'], ['role_id' => 'R01']);
+        $this->supervisorRole = Role::firstOrCreate(['name' => 'Supervisor', 'guard_name' => 'web'], ['role_id' => 'R08']);
+        $this->crewRole = Role::firstOrCreate(['name' => 'Karyawan', 'guard_name' => 'web'], ['role_id' => 'R07']);
+
+        $keuanganViewPerm = Permission::firstOrCreate(['name' => 'view_keuangan_report', 'guard_name' => 'web']);
+        $this->adminRole->givePermissionTo($keuanganViewPerm);
+        $this->superAdminRole->givePermissionTo($keuanganViewPerm);
+
+        $this->superAdmin = $this->makeUser('SA001', 'Super Admin Janus', $this->superAdminRole, 'sa@photomate.id', '9400000000000001');
+        $this->admin = $this->makeUser('AD001', 'Admin Operasional', $this->adminRole, 'admin@photomate.id', '9400000000000002');
+        $this->supervisor = $this->makeUser('SP001', 'Supervisor Janus', $this->supervisorRole, 'spv@photomate.id', '9400000000000003');
+        $this->crew = $this->makeUser('CR001', 'Crew Janus', $this->crewRole, 'crew@photomate.id', '9400000000000004');
+
+        $this->actingAs($this->superAdmin);
+
+        $this->photoPaper = InventoryItem::create([
+            'kode_barang' => 'KRT-FOTO-JNS',
+            'nama_barang' => 'Kertas Foto',
+            'kategori' => 'Kertas Foto',
+            'satuan' => 'lembar',
+            'min_stok_default' => 50,
+            'is_active' => true,
+        ]);
+
+        $inventoryService = app(InventoryService::class);
+        $inventoryService->registerBranchStock($this->photoPaper, $this->janusCabang->cabang_id, 300, 50);
+        $inventoryService->registerBranchStock($this->photoPaper, $this->expressCanonical->cabang_id, 500, 50);
+        InventoryTransaction::query()->delete();
+
+        $this->workflowService = app(SessionWorkflowService::class);
+        $this->auditService = app(SessionAuditCorrectionService::class);
+        $this->boothHppService = app(BoothHppService::class);
+    }
+
+    public function test_scenario_1_cash_transaction_1_to_2_sheets_updates_price_summary_finance_hpp_and_inventory(): void
+    {
+        $this->travelTo('2026-11-28 14:00:00');
+        $report = $this->createApprovedJanusReport('SR-20261128-001', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000], // #1: 1 lbr, Rp30.000 -> akan dikoreksi ke 2 lbr (Rp45.000)
+            ['method' => 'QRIS', 'amount' => 30000], // #2: tetap 1 lbr, Rp30.000
+        ]);
+
+        // Set up BoothSessionHpp Janus dengan tarif Rp 2.500/lbr
+        $this->boothHppService->setStandardRate(BoothSessionHpp::BOOTH_JANUS, 2500, true, $this->superAdmin);
+        $this->boothHppService->syncApprovedRecaps(BoothSessionHpp::BOOTH_JANUS);
+        $hpp = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
+
+        $this->assertSame(300 - 2, $this->branchStock($this->janusCabang));
+        $this->assertSame(1, FinancialTransaction::count());
+        $finTx = FinancialTransaction::firstOrFail();
+        $this->assertSame(60000, (int) $finTx->amount);
+
+        $trx1 = $report->transactions()->orderBy('id')->firstOrFail();
+        $trx2 = $report->transactions()->orderBy('id')->skip(1)->firstOrFail();
+
+        // Uji langsung lewat Livewire Edit Koreksi Audit oleh Admin (R01)
+        $this->actingAs($this->admin);
+        $component = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
+            ->call('openEdit')
+            ->assertSet('isEditing', true)
+            ->assertSee('Aturan Harga Newspaper Janus Aktif');
+
+        $rows = $component->get('data.transaction_corrections');
+        $rowKeys = array_keys($rows);
+        $this->assertCount(2, $rowKeys);
+
+        // Mengubah #1 menjadi 2 lembar harus langsung memperbarui nominal otomatis di UI menjadi Rp 45.000
+        $component
+            ->set("data.transaction_corrections.{$rowKeys[0]}.new_sheets", 2)
+            ->assertSet("data.transaction_corrections.{$rowKeys[0]}.new_amount", 45000)
+            ->set('data.reason', 'Perbaikan harga transaksi #1 tunai 2 lembar')
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertSet('isEditing', false)
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $report->refresh();
+        $trx1->refresh();
+        $trx2->refresh();
+
+        // Transaksi #1 berubah ke 2 lembar / Rp45.000 dengan metode tetap CASH; Transaksi #2 tidak tersentuh
+        $this->assertSame(2, (int) $trx1->session_count);
+        $this->assertSame(45000, (int) $trx1->amount);
+        $this->assertSame('CASH', $trx1->payment_method);
+        $this->assertSame(1, (int) $trx2->session_count);
+        $this->assertSame(30000, (int) $trx2->amount);
+        $this->assertSame('QRIS', $trx2->payment_method);
+
+        // Ringkasan Total Sesi tetap 2, Total Lembar 3, Total Tunai 45.000, Total QRIS 30.000, Grand Total 75.000
+        $this->assertSame(2, (int) $report->total_transactions);
+        $this->assertSame(3, (int) $report->total_sessions);
+        $this->assertSame(45000, (int) $report->total_cash_amount);
+        $this->assertSame(30000, (int) $report->total_qris_amount);
+        $this->assertSame(75000, (int) $report->grand_total_amount);
+
+        // Keuangan & Jurnal Umum: tetap 1 transaksi (tanpa duplikasi) dengan nominal 75.000 + audit log
+        $this->assertSame(1, FinancialTransaction::count());
+        $finTx->refresh();
+        $this->assertSame(75000, (int) $finTx->amount);
+        $finAudit = FinancialAuditLog::where('financial_transaction_id', $finTx->id)
+            ->where('action', FinancialTransaction::ACTION_UPDATED)
+            ->firstOrFail();
+        $this->assertSame(60000, (int) $finAudit->old_data['amount']);
+        $this->assertSame(75000, (int) $finAudit->new_data['amount']);
+
+        // KeuanganService & RekapPerbulanService & Jurnal Umum menampilkan Rp 75.000
+        $summary = app(KeuanganService::class)->summary(
+            Carbon::parse('2026-11-01'),
+            Carbon::parse('2026-11-30'),
+            accountId: $this->janusAccount->id
+        );
+        $this->assertSame(75000, (int) $summary['income']);
+
+        $incomes = app(RekapPerbulanService::class)->getBoothIncome(
+            Carbon::parse('2026-11-01'),
+            Carbon::parse('2026-11-30')
+        );
+        $this->assertSame(75000, (int) $incomes[RekapPerbulanService::BOOTH_JANUS]);
+
+        // Inventory berkurang selisih +1 lembar (300 - 3 = 297), total keluar netto = 3 tanpa duplikasi
+        $this->assertSame(297, $this->branchStock($this->janusCabang));
+        $this->assertSame(3, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+        $invTxs = InventoryTransaction::where('session_report_id', $report->id)->orderBy('id')->get();
+        $this->assertCount(2, $invTxs);
+        $this->assertSame(InventoryTransaction::TYPE_OUT, $invTxs[1]->jenis_transaksi);
+        $this->assertSame(1, (int) $invTxs[1]->jumlah);
+
+        // BoothSessionHpp tersinkronkan: 3 lembar, revenue 75.000, HPP 7.500
+        $hpp->refresh();
+        $this->assertSame(3, (int) $hpp->total_sheets);
+        $this->assertSame(75000.0, (float) $hpp->revenue);
+        $this->assertSame(7500.0, (float) $hpp->total_hpp);
+        $this->assertTrue(BoothHppAuditLog::where('booth_session_hpp_id', $hpp->id)->where('action', 'audit_synced')->exists());
+
+        // Audit log koreksi mencatat detail transaksi, identitas Admin, & alasan
+        $audit = AuditCorrectionModel::where('session_report_id', $report->id)->sole();
+        $this->assertSame('Admin Operasional', $audit->corrected_by_name);
+        $this->assertSame(30000, $audit->old_cash_amount);
+        $this->assertSame(45000, $audit->new_cash_amount);
+        $this->assertSame(60000, $audit->old_grand_total_amount);
+        $this->assertSame(75000, $audit->new_grand_total_amount);
+        $this->assertCount(1, $audit->transaction_changes);
+        $this->assertSame(1, $audit->transaction_changes[0]['transaction_number']);
+        $this->assertSame('CASH', $audit->transaction_changes[0]['payment_method']);
+        $this->assertSame(1, $audit->transaction_changes[0]['old_sheets']);
+        $this->assertSame(2, $audit->transaction_changes[0]['new_sheets']);
+        $this->assertSame(30000, $audit->transaction_changes[0]['old_amount']);
+        $this->assertSame(45000, $audit->transaction_changes[0]['new_amount']);
+
+        // Detail Rekap Sesi & Riwayat Rekap Sesi & Jurnal Umum Livewire menampilkan data terbaru
+        Livewire::test(ViewSessionReport::class, ['record' => $report->id])
+            ->assertSee('Riwayat Koreksi Audit')
+            ->assertSee('Transaksi #1 (Tunai):')
+            ->assertSee('Rp 45.000')
+            ->assertSee('Rp 75.000');
+    }
+
+    public function test_scenario_2_qris_transaction_1_to_2_sheets_updates_qris_total_without_changing_cash(): void
+    {
+        $this->travelTo('2026-11-28 14:00:00');
+        $report = $this->createApprovedJanusReport('SR-JANUS-QRIS', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000],
+            ['method' => 'QRIS', 'amount' => 30000], // #2 QRIS -> dikoreksi ke 2 lembar (Rp 45.000)
+        ]);
+
+        $qrisTrx = $report->transactions()->where('payment_method', 'QRIS')->sole();
+
+        $this->actingAs($this->superAdmin);
+        $this->auditService->correctTotals(
+            $report,
+            $this->superAdmin,
+            2,
+            3,
+            'Koreksi QRIS 1 -> 2 lembar',
+            [$qrisTrx->id => 2],
+        );
+
+        $report->refresh();
+        $qrisTrx->refresh();
+
+        $this->assertSame('QRIS', $qrisTrx->payment_method);
+        $this->assertSame(2, (int) $qrisTrx->session_count);
+        $this->assertSame(45000, (int) $qrisTrx->amount);
+
+        $this->assertSame(2, (int) $report->total_transactions);
+        $this->assertSame(3, (int) $report->total_sessions);
+        $this->assertSame(30000, (int) $report->total_cash_amount);
+        $this->assertSame(45000, (int) $report->total_qris_amount);
+        $this->assertSame(75000, (int) $report->grand_total_amount);
+
+        $this->assertSame(1, FinancialTransaction::count());
+        $this->assertSame(75000, (int) FinancialTransaction::firstOrFail()->amount);
+    }
+
+    public function test_scenarios_3_and_4_multiple_transactions_and_repeated_corrections_preserve_full_history(): void
+    {
+        $this->travelTo('2026-11-28 15:00:00');
+        $report = $this->createApprovedJanusReport('SR-JANUS-MULTI', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000], // #1: 1 lbr, 30.000
+            ['method' => 'CASH', 'amount' => 45000], // #2: 2 lbr, 45.000 (tidak diubah)
+            ['method' => 'QRIS', 'amount' => 30000], // #3: 1 lbr, 30.000
+            ['method' => 'QRIS', 'amount' => 30000], // #4: 1 lbr, 30.000 (tidak diubah)
+        ]);
+
+        // Awal: 4 sesi, 5 lembar, Cash 75.000, QRIS 60.000, Grand Total 135.000, Stok 295
+        $txs = $report->transactions()->orderBy('id')->get();
+
+        // Koreksi 1 (melalui action tabel History): #1 Tunai 1->3 lbr (67.500) dan #3 QRIS 1->4 lbr (90.000)
+        // Lembar: 3 + 2 + 4 + 1 = 10 lembar
+        // Tunai: 67.500 + 45.000 = 112.500; QRIS: 90.000 + 30.000 = 120.000; Grand Total: 232.500
+        $this->actingAs($this->superAdmin);
+        $historyTest = Livewire::test(ListSessionHistories::class)
+            ->mountTableAction('edit_koreksi_audit', $report);
+
+        $mountedData = $historyTest->get('mountedTableActionsData.0.transaction_corrections');
+        $keys = array_keys($mountedData);
+        $historyTest
+            ->set("mountedTableActionsData.0.transaction_corrections.{$keys[0]}.new_sheets", 3)
+            ->set("mountedTableActionsData.0.transaction_corrections.{$keys[2]}.new_sheets", 4)
+            ->set('mountedTableActionsData.0.reason', 'Koreksi multi-transaksi batch 1')
+            ->callMountedTableAction()
+            ->assertHasNoTableActionErrors();
+
+        $report->refresh();
+        $this->assertSame(4, (int) $report->total_transactions);
+        $this->assertSame(10, (int) $report->total_sessions);
+        $this->assertSame(112500, (int) $report->total_cash_amount);
+        $this->assertSame(120000, (int) $report->total_qris_amount);
+        $this->assertSame(232500, (int) $report->grand_total_amount);
+        $this->assertSame(45000, (int) $txs[1]->fresh()->amount); // #2 tetap
+        $this->assertSame(30000, (int) $txs[3]->fresh()->amount); // #4 tetap
+        $this->assertSame(290, $this->branchStock($this->janusCabang));
+        $this->assertSame(1, FinancialTransaction::count());
+        $this->assertSame(232500, (int) FinancialTransaction::firstOrFail()->amount);
+
+        // Cek Jurnal Umum Livewire menampilkan nominal Rp 232.500 untuk Janus
+        Livewire::test(KeuanganReport::class)
+            ->assertSee('232.500');
+
+        // Koreksi 2 (berulang pada transaksi yang sama #1): #1 turun dari 3 -> 2 lembar (67.500 -> 45.000) oleh Admin
+        $this->actingAs($this->admin);
+        $this->auditService->correctTotals(
+            $report,
+            $this->admin,
+            4,
+            9,
+            'Koreksi ulang transaksi #1 dari 3 menjadi 2 lembar',
+            [$txs[0]->id => 2],
+        );
+
+        $report->refresh();
+        // Lembar: 2 + 2 + 4 + 1 = 9; Tunai: 45.000 + 45.000 = 90.000; QRIS: 120.000; Grand: 210.000
+        $this->assertSame(4, (int) $report->total_transactions);
+        $this->assertSame(9, (int) $report->total_sessions);
+        $this->assertSame(90000, (int) $report->total_cash_amount);
+        $this->assertSame(120000, (int) $report->total_qris_amount);
+        $this->assertSame(210000, (int) $report->grand_total_amount);
+        $this->assertSame(291, $this->branchStock($this->janusCabang)); // 290 + 1 reversal TYPE_IN
+        $this->assertSame(9, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+        $this->assertSame(1, FinancialTransaction::count());
+        $this->assertSame(210000, (int) FinancialTransaction::firstOrFail()->amount);
+
+        // Kedua histori audit tetap tersimpan lengkap tanpa terhapus
+        $audits = AuditCorrectionModel::where('session_report_id', $report->id)->orderBy('id')->get();
+        $this->assertCount(2, $audits);
+        $this->assertCount(2, $audits[0]->transaction_changes);
+        $this->assertSame('Super Admin Janus', $audits[0]->corrected_by_name);
+        $this->assertCount(1, $audits[1]->transaction_changes);
+        $this->assertSame('Admin Operasional', $audits[1]->corrected_by_name);
+        $this->assertSame(3, $audits[1]->transaction_changes[0]['old_sheets']);
+        $this->assertSame(2, $audits[1]->transaction_changes[0]['new_sheets']);
+        $this->assertSame(67500, $audits[1]->transaction_changes[0]['old_amount']);
+        $this->assertSame(45000, $audits[1]->transaction_changes[0]['new_amount']);
+    }
+
+    public function test_scenario_8_non_janus_branches_and_unauthorized_roles_and_atomic_rollback(): void
+    {
+        $this->travelTo('2026-11-28 16:00:00');
+
+        // 1. Express & Golio tidak mengubah harga/nominal saat dilakukan koreksi audit lembar
+        $expressReport = $this->createApprovedReportForBranch($this->expressSharingProfit, 'SR-EXP-NONJNS', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000],
+            ['method' => 'QRIS', 'amount' => 30000],
+        ]);
+        $golioReport = $this->createApprovedReportForBranch($this->golioCabang, 'SR-GOL-NONJNS', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 35000],
+            ['method' => 'QRIS', 'amount' => 35000],
+        ]);
+
+        $this->actingAs($this->superAdmin);
+        $this->assertFalse(SessionReportAuditCorrection::usesJanusTransactionCorrection($expressReport));
+        $this->assertFalse(SessionReportAuditCorrection::usesJanusTransactionCorrection($golioReport));
+
+        $this->auditService->correctTotals($expressReport, $this->superAdmin, 2, 4, 'Koreksi Express tanpa ubah uang');
+        $this->auditService->correctTotals($golioReport, $this->superAdmin, 2, 4, 'Koreksi Golio tanpa ubah uang');
+
+        $expressReport->refresh();
+        $golioReport->refresh();
+        $this->assertSame(4, (int) $expressReport->total_sessions);
+        $this->assertSame(60000, (int) $expressReport->grand_total_amount);
+        $this->assertSame(4, (int) $golioReport->total_sessions);
+        $this->assertSame(70000, (int) $golioReport->grand_total_amount);
+
+        // 2. Role Supervisor & Karyawan ditolak
+        $janusReport = $this->createApprovedJanusReport('SR-JANUS-LOCK', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000],
+        ]);
+        $trx = $janusReport->transactions()->sole();
+
+        foreach ([$this->supervisor, $this->crew] as $blocked) {
+            try {
+                $this->auditService->correctTotals($janusReport, $blocked, 1, 2, 'Ilegal', [$trx->id => 2]);
+                $this->fail('Seharusnya melempar AuthorizationException.');
+            } catch (AuthorizationException $e) {
+                $this->assertStringContainsString('Admin', $e->getMessage());
+            }
+        }
+
+        // 3. Rollback atomik ketika sinkronisasi keuangan/inventory gagal
+        $finMock = Mockery::mock(SessionReportFinancialService::class)->makePartial();
+        $finMock->shouldReceive('syncOnApproval')
+            ->once()
+            ->andThrow(new RuntimeException('Simulasi gagal sync jurnal'));
+        $this->app->instance(SessionReportFinancialService::class, $finMock);
+        $this->app->forgetInstance(SessionAuditCorrectionService::class);
+        $freshAudit = app(SessionAuditCorrectionService::class);
+
+        $stockBeforeRollback = $this->branchStock($this->janusCabang);
+
+        try {
+            $freshAudit->correctTotals($janusReport, $this->admin, 1, 2, 'Uji rollback Janus', [$trx->id => 2]);
+            $this->fail('Seharusnya melempar RuntimeException.');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('Simulasi gagal sync jurnal', $e->getMessage());
+        }
+
+        $janusReport->refresh();
+        $trx->refresh();
+        $this->assertSame(1, (int) $trx->session_count);
+        $this->assertSame(30000, (int) $trx->amount);
+        $this->assertSame(30000, (int) $janusReport->grand_total_amount);
+        $this->assertSame(1, (int) $janusReport->total_sessions);
+        $this->assertSame($stockBeforeRollback, $this->branchStock($this->janusCabang));
+        $this->assertSame(0, AuditCorrectionModel::where('session_report_id', $janusReport->id)->count());
+    }
+
+    protected function makeBranch(string $id, string $name): Cabang
+    {
+        return Cabang::create([
+            'cabang_id' => $id,
+            'perusahaan_id' => $this->perusahaan->perusahaan_id,
+            'nama_cabang' => $name,
+        ]);
+    }
+
+    protected function makeUser(string $id, string $name, Role $role, string $email, string $nik): Karyawan
+    {
+        $user = Karyawan::create([
+            'karyawan_id' => $id,
+            'role_id' => $role->role_id,
+            'perusahaan_id' => $this->perusahaan->perusahaan_id,
+            'cabang_id' => $this->janusCabang->cabang_id,
+            'nama_lengkap' => $name,
+            'nik' => $nik,
+            'email' => $email,
+            'password' => bcrypt('password'),
+            'tanggal_lahir' => '1995-01-01',
+            'jenis_kelamin' => 'Laki-laki',
+            'alamat' => 'Malang',
+            'status_akun' => 'Aktif',
+        ]);
+
+        $user->assignRole($role);
+
+        return $user->fresh();
+    }
+
+    /**
+     * @param  array<int, array{method: string, amount: int}>  $txDefinitions
+     */
+    protected function createApprovedJanusReport(string $reportNumber, string $date, array $txDefinitions): SessionReport
+    {
+        return $this->createApprovedReportForBranch($this->janusCabang, $reportNumber, $date, $txDefinitions);
+    }
+
+    /**
+     * @param  array<int, array{method: string, amount: int}>  $txDefinitions
+     */
+    protected function createApprovedReportForBranch(Cabang $cabang, string $reportNumber, string $date, array $txDefinitions): SessionReport
+    {
+        $report = SessionReport::create([
+            'report_number' => $reportNumber,
+            'cabang_id' => $cabang->cabang_id,
+            'report_date' => $date,
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+            'status' => SessionReport::STATUS_WAITING_APPROVAL,
+        ]);
+        $report->crews()->attach([$this->crew->karyawan_id]);
+
+        foreach ($txDefinitions as $item) {
+            $report->transactions()->create([
+                'payment_method' => $item['method'],
+                'session_count' => 1,
+                'amount' => $item['amount'],
+            ]);
+        }
+
+        return $this->workflowService->approve($report, $this->supervisor);
+    }
+
+    protected function branchStock(Cabang $cabang): int
+    {
+        return (int) InventoryStock::where('inventory_item_id', $this->photoPaper->id)
+            ->where('cabang_id', $cabang->cabang_id)
+            ->value('jumlah');
+    }
+}

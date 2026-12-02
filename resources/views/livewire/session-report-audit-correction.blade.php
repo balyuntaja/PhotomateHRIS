@@ -64,13 +64,20 @@
                                 <th class="px-3 py-2 whitespace-nowrap">No. Rekap</th>
                                 <th class="px-3 py-2 text-center whitespace-nowrap">Total Sesi</th>
                                 <th class="px-3 py-2 text-center whitespace-nowrap">Total Lembar</th>
+                                <th class="px-3 py-2 whitespace-nowrap">Rincian Transaksi &amp; Nominal</th>
                                 <th class="px-3 py-2 whitespace-nowrap">Oleh</th>
                                 <th class="px-3 py-2">Alasan Koreksi</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-gray-200 dark:divide-gray-800">
                             @foreach ($corrections as $correction)
-                                <tr class="hover:bg-gray-50 dark:hover:bg-gray-800/50">
+                                @php
+                                    $txChanges = is_array($correction->transaction_changes) ? $correction->transaction_changes : [];
+                                    $hasGrandChange = $correction->old_grand_total_amount !== null
+                                        && $correction->new_grand_total_amount !== null
+                                        && (int) $correction->old_grand_total_amount !== (int) $correction->new_grand_total_amount;
+                                @endphp
+                                <tr class="hover:bg-gray-50 dark:hover:bg-gray-800/50 align-top">
                                     <td class="px-3 py-2 text-gray-500 dark:text-gray-400 whitespace-nowrap">
                                         {{ $correction->corrected_at?->translatedFormat('d M Y, H:i') }}
                                     </td>
@@ -86,6 +93,30 @@
                                         <span class="text-gray-500">{{ number_format($correction->old_total_sheets) }}</span>
                                         <span class="mx-1 text-gray-400">&rarr;</span>
                                         <span class="font-bold text-primary-700 dark:text-primary-300">{{ number_format($correction->new_total_sheets) }}</span>
+                                    </td>
+                                    <td class="px-3 py-2 space-y-1">
+                                        @if ($txChanges !== [])
+                                            @foreach ($txChanges as $chg)
+                                                <div class="text-[11px] leading-snug">
+                                                    <span class="font-semibold text-gray-800 dark:text-gray-200">
+                                                        Transaksi #{{ $chg['transaction_number'] ?? $chg['transaction_id'] }} ({{ $chg['payment_method_label'] ?? $chg['payment_method'] }}):
+                                                    </span>
+                                                    <span>
+                                                        {{ number_format((int) ($chg['old_sheets'] ?? 0)) }} &rarr; {{ number_format((int) ($chg['new_sheets'] ?? 0)) }} lbr
+                                                        · {{ \App\Utils\RupiahHelper::format((int) ($chg['old_amount'] ?? 0)) }}
+                                                        &rarr; <strong class="text-emerald-700 dark:text-emerald-300">{{ \App\Utils\RupiahHelper::format((int) ($chg['new_amount'] ?? 0)) }}</strong>
+                                                    </span>
+                                                </div>
+                                            @endforeach
+                                        @endif
+                                        @if ($hasGrandChange)
+                                            <div class="text-[11px] font-semibold text-gray-700 dark:text-gray-300">
+                                                Grand Total: {{ \App\Utils\RupiahHelper::format((int) $correction->old_grand_total_amount) }}
+                                                &rarr; <span class="text-emerald-700 dark:text-emerald-300">{{ \App\Utils\RupiahHelper::format((int) $correction->new_grand_total_amount) }}</span>
+                                            </div>
+                                        @elseif ($txChanges === [])
+                                            <span class="text-gray-400">-</span>
+                                        @endif
                                     </td>
                                     <td class="px-3 py-2 font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap">
                                         {{ $correction->corrected_by_name }}

@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Karyawan;
 use App\Models\SessionReport;
 use App\Models\SessionReportAuditCorrection;
+use App\Models\SessionTransaction;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -17,12 +18,15 @@ class SessionAuditCorrectionService
         protected ExpressEventSyncService $expressEventSyncService,
         protected BoothHppService $boothHppService,
         protected BranchBonusService $branchBonusService,
+        protected PricingService $pricingService,
+        protected SessionReportFinancialService $financialService,
     ) {}
 
     /**
-     * Koreksi audit Total Sesi dan Total Lembar oleh Super Admin pada Riwayat Rekap Sesi.
-     * Perubahan disinkronkan secara atomik ke SessionReport, Manajemen HPP, dan Inventory
-     * tanpa mengubah nominal tunai, QRIS, Grand Total, transaksi keuangan, atau histori approval.
+     * Koreksi audit Total Sesi, Total Lembar, dan detail transaksi (khusus Newspaper Janus)
+     * oleh Admin atau Super Admin pada Riwayat Rekap Sesi.
+     *
+     * @param  array<int|string, mixed>  $transactionSheets  Map [session_transaction_id => new_sheets] atau list item repeater
      *
      * @throws AuthorizationException
      * @throws ValidationException
@@ -33,6 +37,7 @@ class SessionAuditCorrectionService
         int $newTotalSessions,
         int $newTotalSheets,
         string $reason,
+        array $transactionSheets = [],
     ): SessionReport {
         if ((! $actor->isAdminOrSuperAdmin() && ! $actor->can('correct_session_report_audit'))
             || Gate::forUser($actor)->denies('correctAuditTotals', $report)) {
@@ -52,45 +57,177 @@ class SessionAuditCorrectionService
             $errors['reason'] = 'Alasan koreksi wajib diisi.';
         }
 
+        $normalizedTxMap = $this->normalizeTransactionSheetMap($transactionSheets, $errors);
+
         if ($errors !== []) {
             throw ValidationException::withMessages($errors);
         }
 
-        return DB::transaction(function () use ($report, $actor, $newTotalSessions, $newTotalSheets, $trimmedReason): SessionReport {
+        return DB::transaction(function () use ($report, $actor, $newTotalSessions, $newTotalSheets, $trimmedReason, $normalizedTxMap): SessionReport {
             /** @var SessionReport $lockedReport */
             $lockedReport = SessionReport::query()
                 ->lockForUpdate()
-                ->with(['cabang', 'transactions', 'approver'])
+                ->with(['cabang', 'transactions' => fn ($q) => $q->orderBy('id'), 'approver'])
                 ->findOrFail($report->id);
 
             $oldTotalSessions = $lockedReport->totalSessionCount();
             $oldTotalSheets = $lockedReport->totalSheetCount();
+            $oldCashAmount = (int) $lockedReport->total_cash_amount;
+            $oldQrisAmount = (int) $lockedReport->total_qris_amount;
+            $oldGrandTotalAmount = (int) $lockedReport->grand_total_amount;
 
-            // Perbarui hanya kolom Total Sesi, Total Lembar, dan penanda koreksi audit;
-            // pertahankan status approval, identitas approver, histori approval, dan seluruh nominal keuangan.
-            $lockedReport->allowAuthorizedApprovedMutation(true);
-            $lockedReport->total_transactions = $newTotalSessions;
-            $lockedReport->total_sessions = $newTotalSheets;
-            $lockedReport->has_audit_correction = true;
+            $isJanus = $lockedReport->isNewspaperJanus();
+            $transactionChanges = [];
+            $financialUpdated = false;
+            $effectiveNewTotalSessions = $newTotalSessions;
+            $effectiveNewTotalSheets = $newTotalSheets;
 
-            if ($lockedReport->usesManualSessionInput()) {
-                $lockedReport->wedding_total_sessions = $newTotalSessions;
-                $lockedReport->wedding_total_sheets = $newTotalSheets;
+            if ($isJanus && $normalizedTxMap !== []) {
+                $orderedTransactions = $lockedReport->transactions->values();
+                $txNumberById = [];
+                foreach ($orderedTransactions as $index => $trxItem) {
+                    $txNumberById[(int) $trxItem->id] = $index + 1;
+                }
+
+                foreach (array_keys($normalizedTxMap) as $targetTxId) {
+                    if (! isset($txNumberById[$targetTxId])) {
+                        throw ValidationException::withMessages([
+                            'transaction_corrections' => "Transaksi #{$targetTxId} tidak ditemukan pada rekap {$lockedReport->report_number}.",
+                        ]);
+                    }
+                }
+
+                // Perbarui HANYA transaksi Newspaper Janus yang jumlah lembarnya dikoreksi.
+                // Transaksi lain dan metode pembayaran setiap transaksi tetap utuh.
+                foreach ($orderedTransactions as $trxItem) {
+                    $trxId = (int) $trxItem->id;
+                    if (! array_key_exists($trxId, $normalizedTxMap)) {
+                        continue;
+                    }
+
+                    $newTrxSheets = $normalizedTxMap[$trxId];
+                    /** @var SessionTransaction $lockedTrx */
+                    $lockedTrx = SessionTransaction::query()
+                        ->where('session_report_id', $lockedReport->id)
+                        ->lockForUpdate()
+                        ->findOrFail($trxId);
+
+                    $oldTrxSheets = (int) $lockedTrx->session_count;
+                    $oldTrxAmount = (int) $lockedTrx->amount;
+
+                    if ($newTrxSheets === $oldTrxSheets) {
+                        continue;
+                    }
+
+                    $newTrxAmount = $this->pricingService->calculateSessionPrice($newTrxSheets, $lockedReport->report_date);
+
+                    $lockedTrx->session_count = $newTrxSheets;
+                    $lockedTrx->amount = $newTrxAmount;
+                    $lockedTrx->save();
+
+                    $transactionChanges[] = [
+                        'transaction_id' => $trxId,
+                        'transaction_number' => $txNumberById[$trxId],
+                        'payment_method' => (string) $lockedTrx->payment_method,
+                        'payment_method_label' => (string) $lockedTrx->payment_method_label,
+                        'old_sheets' => $oldTrxSheets,
+                        'new_sheets' => $newTrxSheets,
+                        'old_amount' => $oldTrxAmount,
+                        'new_amount' => $newTrxAmount,
+                    ];
+                }
             }
 
-            $lockedReport->saveQuietly();
-            $lockedReport->allowAuthorizedApprovedMutation(false);
+            if ($isJanus && $transactionChanges !== []) {
+                // Hitung ulang seluruh ringkasan Newspaper Janus berdasarkan detail transaksi terbaru;
+                // pertahankan Total Sesi ($effectiveNewTotalSessions) kecuali memang dikoreksi terpisah.
+                $freshTransactions = SessionTransaction::query()
+                    ->where('session_report_id', $lockedReport->id)
+                    ->orderBy('id')
+                    ->get();
+
+                $sumSheets = 0;
+                $cashAmount = 0;
+                $cashSheets = 0;
+                $cashTrxCount = 0;
+                $qrisAmount = 0;
+                $qrisSheets = 0;
+                $qrisTrxCount = 0;
+
+                foreach ($freshTransactions as $txRow) {
+                    $sheets = (int) $txRow->session_count;
+                    $amount = (int) $txRow->amount;
+                    $sumSheets += $sheets;
+
+                    if (strtoupper((string) $txRow->payment_method) === 'QRIS') {
+                        $qrisSheets += $sheets;
+                        $qrisAmount += $amount;
+                        $qrisTrxCount++;
+                    } else {
+                        $cashSheets += $sheets;
+                        $cashAmount += $amount;
+                        $cashTrxCount++;
+                    }
+                }
+
+                $effectiveNewTotalSheets = $sumSheets;
+                $newGrandTotalAmount = $cashAmount + $qrisAmount;
+
+                $lockedReport->allowAuthorizedApprovedMutation(true);
+                $lockedReport->total_transactions = $effectiveNewTotalSessions;
+                $lockedReport->total_sessions = $effectiveNewTotalSheets;
+                $lockedReport->total_cash_amount = $cashAmount;
+                $lockedReport->total_cash_sessions = $cashSheets;
+                $lockedReport->total_cash_transactions = $cashTrxCount;
+                $lockedReport->total_qris_amount = $qrisAmount;
+                $lockedReport->total_qris_sessions = $qrisSheets;
+                $lockedReport->total_qris_transactions = $qrisTrxCount;
+                $lockedReport->grand_total_amount = $newGrandTotalAmount;
+                $lockedReport->has_audit_correction = true;
+                $lockedReport->saveQuietly();
+                $lockedReport->allowAuthorizedApprovedMutation(false);
+
+                $financialUpdated = $cashAmount !== $oldCashAmount
+                    || $qrisAmount !== $oldQrisAmount
+                    || $newGrandTotalAmount !== $oldGrandTotalAmount;
+            } else {
+                // Cabang selain Newspaper Janus (atau rekap tanpa koreksi rincian transaksi):
+                // perbarui jumlah sesi & lembar tanpa mengubah nominal uang atau mekanisme harga.
+                $lockedReport->allowAuthorizedApprovedMutation(true);
+                $lockedReport->total_transactions = $effectiveNewTotalSessions;
+                $lockedReport->total_sessions = $effectiveNewTotalSheets;
+                $lockedReport->has_audit_correction = true;
+
+                if ($lockedReport->usesManualSessionInput()) {
+                    $lockedReport->wedding_total_sessions = $effectiveNewTotalSessions;
+                    $lockedReport->wedding_total_sheets = $effectiveNewTotalSheets;
+                }
+
+                $lockedReport->saveQuietly();
+                $lockedReport->allowAuthorizedApprovedMutation(false);
+            }
 
             $lockedReport->refresh();
-            $lockedReport->load(['cabang', 'transactions', 'approver']);
+            $lockedReport->load(['cabang', 'transactions' => fn ($q) => $q->orderBy('id'), 'approver']);
+
+            $newCashAmount = (int) $lockedReport->total_cash_amount;
+            $newQrisAmount = (int) $lockedReport->total_qris_amount;
+            $newGrandTotalAmount = (int) $lockedReport->grand_total_amount;
 
             SessionReportAuditCorrection::create([
                 'session_report_id' => $lockedReport->id,
                 'report_number' => (string) $lockedReport->report_number,
                 'old_total_sessions' => $oldTotalSessions,
-                'new_total_sessions' => $newTotalSessions,
+                'new_total_sessions' => $effectiveNewTotalSessions,
                 'old_total_sheets' => $oldTotalSheets,
-                'new_total_sheets' => $newTotalSheets,
+                'new_total_sheets' => $effectiveNewTotalSheets,
+                'old_cash_amount' => $oldCashAmount,
+                'new_cash_amount' => $newCashAmount,
+                'old_qris_amount' => $oldQrisAmount,
+                'new_qris_amount' => $newQrisAmount,
+                'old_grand_total_amount' => $oldGrandTotalAmount,
+                'new_grand_total_amount' => $newGrandTotalAmount,
+                'transaction_changes' => $transactionChanges !== [] ? $transactionChanges : null,
                 'reason' => $trimmedReason,
                 'corrected_by' => $actor->karyawan_id,
                 'corrected_by_name' => (string) $actor->nama_lengkap,
@@ -100,6 +237,10 @@ class SessionAuditCorrectionService
             $this->branchBonusService->syncDailyBonusAmounts($lockedReport);
 
             if ($lockedReport->isApproved()) {
+                if ($isJanus && $financialUpdated) {
+                    $this->financialService->syncOnApproval($lockedReport, $actor);
+                }
+
                 $this->inventoryService->adjustExistingLinkedReportDelta(
                     $lockedReport,
                     $actor,
@@ -134,5 +275,45 @@ class SessionAuditCorrectionService
                 'inventoryTransactions',
             ]);
         });
+    }
+
+    /**
+     * Normalisasi input koreksi per transaksi menjadi map [transaction_id => new_sheets].
+     *
+     * @param  array<int|string, mixed>  $raw
+     * @param  array<string, string>  $errors
+     * @return array<int, int>
+     */
+    protected function normalizeTransactionSheetMap(array $raw, array &$errors): array
+    {
+        if ($raw === []) {
+            return [];
+        }
+
+        $map = [];
+
+        foreach ($raw as $key => $value) {
+            if (is_array($value)) {
+                $txId = (int) ($value['session_transaction_id'] ?? $value['id'] ?? $key);
+                $sheetsRaw = $value['new_sheets'] ?? $value['session_count'] ?? null;
+            } else {
+                $txId = (int) $key;
+                $sheetsRaw = $value;
+            }
+
+            if ($txId <= 0) {
+                continue;
+            }
+
+            if ($sheetsRaw === null || $sheetsRaw === '' || ! is_numeric($sheetsRaw) || (int) $sheetsRaw < 1) {
+                $errors['transaction_corrections'] = 'Jumlah lembar setiap transaksi Newspaper Janus minimal harus 1 lembar.';
+
+                continue;
+            }
+
+            $map[$txId] = (int) $sheetsRaw;
+        }
+
+        return $map;
     }
 }

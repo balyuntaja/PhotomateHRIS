@@ -4,15 +4,20 @@ namespace App\Livewire;
 
 use App\Models\Karyawan;
 use App\Models\SessionReport;
+use App\Services\PricingService;
 use App\Services\SessionAuditCorrectionService;
+use App\Utils\RupiahHelper;
 use Filament\Forms;
 use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Forms\Contracts\HasForms;
 use Filament\Forms\Form;
+use Filament\Forms\Get;
+use Filament\Forms\Set;
 use Filament\Notifications\Notification;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\HtmlString;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\On;
 use Livewire\Component;
@@ -42,9 +47,18 @@ class SessionReportAuditCorrection extends Component implements HasForms
         $this->fillFormFromReport();
     }
 
-    public static function formSchema(): array
+    public static function usesJanusTransactionCorrection(?SessionReport $report): bool
     {
-        return [
+        return $report !== null
+            && $report->isNewspaperJanus()
+            && $report->transactions()->exists();
+    }
+
+    public static function formSchema(?SessionReport $report = null): array
+    {
+        $isJanusWithTransactions = static::usesJanusTransactionCorrection($report);
+
+        $schema = [
             Forms\Components\Grid::make([
                 'default' => 1,
                 'sm' => 3,
@@ -81,8 +95,152 @@ class SessionReportAuditCorrection extends Component implements HasForms
                         ->disabled()
                         ->dehydrated(false),
                 ]),
+        ];
 
-            Forms\Components\Grid::make([
+        if ($isJanusWithTransactions) {
+            $schema[] = Forms\Components\Placeholder::make('janus_pricing_notice')
+                ->hiddenLabel()
+                ->content(new HtmlString(
+                    '<div class="rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200">'
+                    . '<strong>Aturan Harga Newspaper Janus Aktif:</strong> Nominal setiap transaksi dihitung otomatis berdasarkan jumlah lembar sesudah koreksi sesuai aturan harga reguler (1 lembar = Rp 30.000, 2 lembar = Rp 45.000, 3 lembar = Rp 67.500, +Rp 22.500 per lembar berikutnya). Total Sesi tidak ikut berubah kecuali dikoreksi pada kolom Total Sesi di bawah.'
+                    . '</div>'
+                ))
+                ->columnSpanFull();
+
+            $schema[] = Forms\Components\Repeater::make('transaction_corrections')
+                ->label('Detail Transaksi yang Dapat Dikoreksi')
+                ->addable(false)
+                ->deletable(false)
+                ->reorderable(false)
+                ->columns(12)
+                ->schema([
+                    Forms\Components\Hidden::make('session_transaction_id'),
+                    Forms\Components\Hidden::make('payment_method'),
+                    Forms\Components\Hidden::make('old_amount'),
+                    Forms\Components\Hidden::make('new_amount'),
+
+                    Forms\Components\TextInput::make('tx_number')
+                        ->label('No. Transaksi')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->columnSpan(['default' => 6, 'md' => 2]),
+
+                    Forms\Components\TextInput::make('payment_method_label')
+                        ->label('Metode Pembayaran')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->columnSpan(['default' => 6, 'md' => 2]),
+
+                    Forms\Components\TextInput::make('old_sheets')
+                        ->label('Lembar Awal')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->columnSpan(['default' => 6, 'md' => 2]),
+
+                    Forms\Components\TextInput::make('old_amount_display')
+                        ->label('Nominal Awal')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->columnSpan(['default' => 6, 'md' => 2]),
+
+                    Forms\Components\TextInput::make('new_sheets')
+                        ->label('Lembar Sesudah')
+                        ->numeric()
+                        ->integer()
+                        ->minValue(1)
+                        ->required()
+                        ->rules(['required', 'integer', 'min:1'])
+                        ->live()
+                        ->afterStateUpdated(function ($state, Set $set) use ($report): void {
+                            $sheets = is_numeric($state) ? (int) $state : 0;
+                            if ($sheets >= 1) {
+                                $price = app(PricingService::class)->calculateSessionPrice($sheets, $report?->report_date);
+                                $set('new_amount', $price);
+                                $set('new_amount_display', RupiahHelper::format($price));
+                            } else {
+                                $set('new_amount', 0);
+                                $set('new_amount_display', 'Rp 0');
+                            }
+                        })
+                        ->columnSpan(['default' => 6, 'md' => 2]),
+
+                    Forms\Components\TextInput::make('new_amount_display')
+                        ->label('Nominal Otomatis')
+                        ->disabled()
+                        ->dehydrated(false)
+                        ->columnSpan(['default' => 6, 'md' => 2]),
+                ])
+                ->live()
+                ->columnSpanFull();
+
+            $schema[] = Forms\Components\Placeholder::make('janus_summary_preview')
+                ->label('Ringkasan Perubahan (Sebelum vs Sesudah)')
+                ->content(function (Get $get) use ($report): HtmlString {
+                    $rows = is_array($get('transaction_corrections')) ? $get('transaction_corrections') : [];
+                    $pricingService = app(PricingService::class);
+
+                    $oldSessions = $report ? $report->totalSessionCount() : 0;
+                    $oldSheets = $report ? $report->totalSheetCount() : 0;
+                    $oldCash = $report ? (int) $report->total_cash_amount : 0;
+                    $oldQris = $report ? (int) $report->total_qris_amount : 0;
+                    $oldGrand = $report ? (int) $report->grand_total_amount : 0;
+
+                    $newSessions = is_numeric($get('new_total_sessions')) ? (int) $get('new_total_sessions') : $oldSessions;
+                    $newSheets = 0;
+                    $newCash = 0;
+                    $newQris = 0;
+
+                    foreach ($rows as $row) {
+                        $oldRowSheets = (int) ($row['old_sheets'] ?? 0);
+                        $oldRowAmount = (int) ($row['old_amount'] ?? 0);
+                        $rowSheets = is_numeric($row['new_sheets'] ?? null) ? max(0, (int) $row['new_sheets']) : $oldRowSheets;
+
+                        if ($rowSheets === $oldRowSheets) {
+                            $rowAmount = $oldRowAmount;
+                        } elseif ($rowSheets >= 1) {
+                            $rowAmount = $pricingService->calculateSessionPrice($rowSheets, $report?->report_date);
+                        } else {
+                            $rowAmount = 0;
+                        }
+
+                        $newSheets += $rowSheets;
+                        if (strtoupper((string) ($row['payment_method'] ?? '')) === 'QRIS') {
+                            $newQris += $rowAmount;
+                        } else {
+                            $newCash += $rowAmount;
+                        }
+                    }
+
+                    $newGrand = $newCash + $newQris;
+
+                    return new HtmlString(
+                        '<div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">'
+                        . '<table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-xs">'
+                        . '<thead class="bg-gray-50 dark:bg-gray-800 font-semibold text-gray-600 dark:text-gray-300">'
+                        . '<tr><th class="px-3 py-2 text-left">Keterangan</th><th class="px-3 py-2 text-right">Sebelum</th><th class="px-3 py-2 text-right">Sesudah</th></tr>'
+                        . '</thead>'
+                        . '<tbody class="divide-y divide-gray-200 dark:divide-gray-800">'
+                        . '<tr><td class="px-3 py-1.5 font-medium">Total Sesi</td><td class="px-3 py-1.5 text-right">' . number_format($oldSessions) . '</td><td class="px-3 py-1.5 text-right font-bold text-sky-600 dark:text-sky-400">' . number_format($newSessions) . '</td></tr>'
+                        . '<tr><td class="px-3 py-1.5 font-medium">Total Lembar</td><td class="px-3 py-1.5 text-right">' . number_format($oldSheets) . '</td><td class="px-3 py-1.5 text-right font-bold text-primary-600 dark:text-primary-400">' . number_format($newSheets) . '</td></tr>'
+                        . '<tr><td class="px-3 py-1.5 font-medium">Total Tunai</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($oldCash)) . '</td><td class="px-3 py-1.5 text-right font-bold text-emerald-600 dark:text-emerald-400">' . e(RupiahHelper::format($newCash)) . '</td></tr>'
+                        . '<tr><td class="px-3 py-1.5 font-medium">Total QRIS</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($oldQris)) . '</td><td class="px-3 py-1.5 text-right font-bold text-primary-600 dark:text-primary-400">' . e(RupiahHelper::format($newQris)) . '</td></tr>'
+                        . '<tr class="bg-gray-50/70 dark:bg-gray-800/40"><td class="px-3 py-1.5 font-bold">Grand Total</td><td class="px-3 py-1.5 text-right font-semibold">' . e(RupiahHelper::format($oldGrand)) . '</td><td class="px-3 py-1.5 text-right font-bold text-gray-900 dark:text-white">' . e(RupiahHelper::format($newGrand)) . '</td></tr>'
+                        . '</tbody></table></div>'
+                    );
+                })
+                ->columnSpanFull();
+
+            $schema[] = Forms\Components\TextInput::make('new_total_sessions')
+                ->label('Total Sesi Setelah Koreksi')
+                ->helperText('Otomatis mengikuti total sesi saat ini kecuali Anda ingin mengoreksi jumlah sesi secara terpisah.')
+                ->numeric()
+                ->integer()
+                ->minValue(0)
+                ->required()
+                ->live()
+                ->rules(['required', 'integer', 'min:0']);
+        } else {
+            $schema[] = Forms\Components\Grid::make([
                 'default' => 1,
                 'sm' => 2,
             ])
@@ -102,17 +260,19 @@ class SessionReportAuditCorrection extends Component implements HasForms
                         ->minValue(0)
                         ->required()
                         ->rules(['required', 'integer', 'min:0']),
-                ]),
+                ]);
+        }
 
-            Forms\Components\Textarea::make('reason')
-                ->label('Alasan Koreksi')
-                ->placeholder('Tuliskan alasan hasil audit operasional (wajib diisi)...')
-                ->rows(2)
-                ->required()
-                ->maxLength(1000)
-                ->rules(['required', 'string', 'max:1000'])
-                ->columnSpanFull(),
-        ];
+        $schema[] = Forms\Components\Textarea::make('reason')
+            ->label('Alasan Koreksi')
+            ->placeholder('Tuliskan alasan hasil audit operasional (wajib diisi)...')
+            ->rows(2)
+            ->required()
+            ->maxLength(1000)
+            ->rules(['required', 'string', 'max:1000'])
+            ->columnSpanFull();
+
+        return $schema;
     }
 
     /**
@@ -123,7 +283,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
         $currentSessions = $report ? $report->totalSessionCount() : 0;
         $currentSheets = $report ? $report->totalSheetCount() : 0;
 
-        return [
+        $state = [
             'report_number' => $report?->report_number ?? '-',
             'report_date_display' => $report?->report_date ? $report->report_date->translatedFormat('d F Y') : '-',
             'cabang_name_display' => $report?->cabang?->nama_cabang ?? '-',
@@ -133,18 +293,78 @@ class SessionReportAuditCorrection extends Component implements HasForms
             'new_total_sheets' => $currentSheets,
             'reason' => '',
         ];
+
+        if (static::usesJanusTransactionCorrection($report)) {
+            $transactions = $report->transactions()->orderBy('id')->get();
+            $rows = [];
+            foreach ($transactions->values() as $idx => $trx) {
+                $sheets = (int) $trx->session_count;
+                $amount = (int) $trx->amount;
+                $rows[] = [
+                    'session_transaction_id' => $trx->id,
+                    'tx_number' => '#' . ($idx + 1),
+                    'payment_method' => (string) $trx->payment_method,
+                    'payment_method_label' => (string) $trx->payment_method_label,
+                    'old_sheets' => $sheets,
+                    'old_amount' => $amount,
+                    'old_amount_display' => RupiahHelper::format($amount),
+                    'new_sheets' => $sheets,
+                    'new_amount' => $amount,
+                    'new_amount_display' => RupiahHelper::format($amount),
+                ];
+            }
+            $state['transaction_corrections'] = $rows;
+        }
+
+        return $state;
+    }
+
+    /**
+     * Ekstrak map [session_transaction_id => new_sheets] dan total lembar dari form state.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{sheets: int, transaction_sheets: array<int, int>}
+     */
+    public static function extractSubmissionPayload(?SessionReport $report, array $data): array
+    {
+        $transactionSheets = [];
+        $rows = is_array($data['transaction_corrections'] ?? null) ? $data['transaction_corrections'] : [];
+
+        if (static::usesJanusTransactionCorrection($report) && $rows !== []) {
+            $sumSheets = 0;
+            foreach ($rows as $row) {
+                $txId = (int) ($row['session_transaction_id'] ?? 0);
+                $sheets = (int) ($row['new_sheets'] ?? 0);
+                if ($txId > 0) {
+                    $transactionSheets[$txId] = $sheets;
+                }
+                $sumSheets += max(0, $sheets);
+            }
+
+            return [
+                'sheets' => $sumSheets,
+                'transaction_sheets' => $transactionSheets,
+            ];
+        }
+
+        return [
+            'sheets' => (int) ($data['new_total_sheets'] ?? 0),
+            'transaction_sheets' => [],
+        ];
     }
 
     public function form(Form $form): Form
     {
+        $report = SessionReport::with(['cabang', 'transactions'])->find($this->reportId);
+
         return $form
-            ->schema(static::formSchema())
+            ->schema(static::formSchema($report))
             ->statePath('data');
     }
 
     public function openEdit(): void
     {
-        $report = SessionReport::with(['cabang'])->findOrFail($this->reportId);
+        $report = SessionReport::with(['cabang', 'transactions'])->findOrFail($this->reportId);
 
         if (! $this->authorizeAuditCorrection($report, 'Hanya Admin atau Super Admin yang dapat melakukan koreksi audit total sesi dan lembar.')) {
             return;
@@ -166,21 +386,23 @@ class SessionReportAuditCorrection extends Component implements HasForms
     {
         /** @var Karyawan|null $user */
         $user = Auth::user();
-        $report = SessionReport::with(['cabang'])->findOrFail($this->reportId);
+        $report = SessionReport::with(['cabang', 'transactions'])->findOrFail($this->reportId);
 
         if (! $user instanceof Karyawan || ! $this->authorizeAuditCorrection($report, 'Hanya Admin atau Super Admin yang dapat menyimpan koreksi audit total sesi dan lembar.')) {
             return;
         }
 
         $state = $this->form->getState();
+        $payload = static::extractSubmissionPayload($report, $state);
 
         try {
             $updated = app(SessionAuditCorrectionService::class)->correctTotals(
                 $report,
                 $user,
                 (int) ($state['new_total_sessions'] ?? 0),
-                (int) ($state['new_total_sheets'] ?? 0),
+                $payload['sheets'],
                 (string) ($state['reason'] ?? ''),
+                $payload['transaction_sheets'],
             );
 
             $this->isEditing = false;
@@ -241,7 +463,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
 
     protected function fillFormFromReport(?SessionReport $report = null): void
     {
-        $report ??= SessionReport::with(['cabang'])->find($this->reportId);
+        $report ??= SessionReport::with(['cabang', 'transactions'])->find($this->reportId);
 
         $this->form->fill(static::initialFormState($report));
     }

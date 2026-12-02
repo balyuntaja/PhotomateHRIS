@@ -280,9 +280,9 @@ class SessionReportAuditCorrectionTest extends TestCase
     {
         $this->travelTo('2026-11-30 16:00:00');
 
-        // Data awal: 29 sesi, 35 lembar (cabang Newspaper Janus)
+        // Data awal: 29 sesi, 35 lembar (cabang Express Sharing Profit — koreksi agregat non-Janus)
         $report = $this->createApprovedTransactionReport(
-            cabang: $this->janusCabang,
+            cabang: $this->expressSharingProfit,
             reportNumber: 'SR-20261130-001',
             date: '2026-11-30',
             sessions: 29,
@@ -295,10 +295,10 @@ class SessionReportAuditCorrectionTest extends TestCase
         $originalQris = (int) $report->total_qris_amount;
         $originalGrand = (int) $report->grand_total_amount;
         $originalApprovalLogCount = ApprovalLog::where('session_report_id', $report->id)->count();
-        $initialFinTxCount = FinancialTransaction::where('source_id', (string) $report->id)->count();
-        $initialFinTxAmount = (float) FinancialTransaction::where('source_id', (string) $report->id)->sum('amount');
+        $initialFinTxCount = FinancialTransaction::where('source_id', 'like', $report->id . '%')->count();
+        $initialFinTxAmount = (float) FinancialTransaction::where('source_id', 'like', $report->id . '%')->sum('amount');
 
-        $this->assertSame(300 - 35, $this->branchStock($this->janusCabang));
+        $this->assertSame(500 - 35, $this->branchStock($this->expressCanonical));
 
         $this->actingAs($this->superAdmin);
 
@@ -308,7 +308,7 @@ class SessionReportAuditCorrectionTest extends TestCase
         $this->assertSame(30, $report->totalSessionCount());
         $this->assertSame(35, $report->totalSheetCount());
         // Inventory tidak membuat mutasi baru karena lembar tetap 35
-        $this->assertSame(265, $this->branchStock($this->janusCabang));
+        $this->assertSame(465, $this->branchStock($this->expressCanonical));
         $this->assertCount(1, InventoryTransaction::where('session_report_id', $report->id)->get());
 
         // Skenario 2: Koreksi Lembar saja tanpa mengubah Sesi (30 sesi tetap, 35 -> 37 lembar)
@@ -316,8 +316,8 @@ class SessionReportAuditCorrectionTest extends TestCase
         $report->refresh();
         $this->assertSame(30, $report->totalSessionCount());
         $this->assertSame(37, $report->totalSheetCount());
-        // Inventory berkurang selisih +2 (265 -> 263) via delta OUT tanpa pengurangan penuh ulang
-        $this->assertSame(263, $this->branchStock($this->janusCabang));
+        // Inventory berkurang selisih +2 (465 -> 463) via delta OUT tanpa pengurangan penuh ulang
+        $this->assertSame(463, $this->branchStock($this->expressCanonical));
         $this->assertSame(37, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
         $invTxs = InventoryTransaction::where('session_report_id', $report->id)->orderBy('id')->get();
         $this->assertCount(2, $invTxs);
@@ -337,7 +337,7 @@ class SessionReportAuditCorrectionTest extends TestCase
         $report->refresh();
         $this->assertSame(34, $report->totalSessionCount());
         $this->assertSame(42, $report->totalSheetCount());
-        $this->assertSame(258, $this->branchStock($this->janusCabang));
+        $this->assertSame(458, $this->branchStock($this->expressCanonical));
 
         // Skenario 5: Koreksi dengan nilai lebih kecil (42 -> 28 lembar, 34 -> 25 sesi) dan hingga 0 via detail Livewire
         Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
@@ -353,7 +353,7 @@ class SessionReportAuditCorrectionTest extends TestCase
         $report->refresh();
         $this->assertSame(25, $report->totalSessionCount());
         $this->assertSame(28, $report->totalSheetCount());
-        $this->assertSame(300 - 28, $this->branchStock($this->janusCabang));
+        $this->assertSame(500 - 28, $this->branchStock($this->expressCanonical));
         $lastTx = InventoryTransaction::where('session_report_id', $report->id)->latest('id')->firstOrFail();
         $this->assertSame(InventoryTransaction::TYPE_IN, $lastTx->jenis_transaksi);
         $this->assertSame(14, (int) $lastTx->jumlah);
@@ -363,7 +363,7 @@ class SessionReportAuditCorrectionTest extends TestCase
         $report->refresh();
         $this->assertSame(0, $report->totalSessionCount());
         $this->assertSame(0, $report->totalSheetCount());
-        $this->assertSame(300, $this->branchStock($this->janusCabang));
+        $this->assertSame(500, $this->branchStock($this->expressCanonical));
         $this->assertSame(0, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
 
         // Skenario 6: Status Approved, approver, approval logs, tanggal, cabang, dan seluruh nominal keuangan tidak berubah!
@@ -371,13 +371,13 @@ class SessionReportAuditCorrectionTest extends TestCase
         $this->assertSame($originalApprover, $report->approved_by);
         $this->assertSame($originalApprovedAt, $report->approved_at?->toDateTimeString());
         $this->assertSame('2026-11-30', $report->report_date?->toDateString());
-        $this->assertSame($this->janusCabang->cabang_id, $report->cabang_id);
+        $this->assertSame($this->expressSharingProfit->cabang_id, $report->cabang_id);
         $this->assertSame($originalCash, (int) $report->total_cash_amount);
         $this->assertSame($originalQris, (int) $report->total_qris_amount);
         $this->assertSame($originalGrand, (int) $report->grand_total_amount);
         $this->assertSame($originalApprovalLogCount, ApprovalLog::where('session_report_id', $report->id)->count());
-        $this->assertSame($initialFinTxCount, FinancialTransaction::where('source_id', (string) $report->id)->count());
-        $this->assertSame($initialFinTxAmount, (float) FinancialTransaction::where('source_id', (string) $report->id)->sum('amount'));
+        $this->assertSame($initialFinTxCount, FinancialTransaction::where('source_id', 'like', $report->id . '%')->count());
+        $this->assertSame($initialFinTxAmount, (float) FinancialTransaction::where('source_id', 'like', $report->id . '%')->sum('amount'));
 
         // Skenario 10: Seluruh 5 histori koreksi audit tersimpan urut tanpa terhapus & tampil pada Detail Rekap Sesi
         $corrections = AuditCorrectionModel::where('session_report_id', $report->id)->orderBy('id')->get();

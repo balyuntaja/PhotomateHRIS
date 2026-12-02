@@ -813,7 +813,7 @@ class SessionReport extends Model
 
     public function isNewspaperJanus(): bool
     {
-        return app(\App\Services\BranchBonusService::class)->isEligibleBranch($this->cabang);
+        return app(\App\Services\BranchBonusService::class)->isEligibleBranch($this->resolveCabangWithTrashed());
     }
 
     public function isGolio(): bool

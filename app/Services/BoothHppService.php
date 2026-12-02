@@ -427,6 +427,7 @@ class BoothHppService
 
             $hpp->total_sessions = $newSessions;
             $hpp->total_sheets = $newSheets;
+            $hpp->revenue = (float) $report->grand_total_amount;
             if ($hpp->hpp_rate_per_sheet !== null) {
                 $hpp->total_hpp = round($newSheets * (float) $hpp->hpp_rate_per_sheet);
             }
