@@ -463,7 +463,8 @@ class NewspaperJanusAuditPriceCorrectionTest extends TestCase
         $component = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $approved->id])
             ->call('openEdit')
             ->assertSet('isEditing', true)
-            ->assertSee('Aturan Harga Express Sharing Profit Aktif')
+            ->assertSee('Mode Koreksi Express Sharing Profit:')
+            ->assertSee('Nominal Sesudah')
             ->assertSee('Total Pendapatan Event');
 
         $rows = $component->get('data.transaction_corrections');
@@ -471,9 +472,9 @@ class NewspaperJanusAuditPriceCorrectionTest extends TestCase
 
         $component
             ->set("data.transaction_corrections.{$keys[0]}.new_sheets", 2)
-            ->assertSet("data.transaction_corrections.{$keys[0]}.new_amount", 45000)
+            ->assertSet("data.transaction_corrections.{$keys[0]}.new_amount", '45.000')
             ->set("data.transaction_corrections.{$keys[1]}.new_sheets", 3)
-            ->assertSet("data.transaction_corrections.{$keys[1]}.new_amount", 67500)
+            ->assertSet("data.transaction_corrections.{$keys[1]}.new_amount", '67.500')
             ->set('data.reason', 'Audit Sharing Profit: koreksi lembar & nominal otomatis')
             ->call('save')
             ->assertHasNoFormErrors()
@@ -534,6 +535,300 @@ class NewspaperJanusAuditPriceCorrectionTest extends TestCase
         $this->assertSame(60000, $audit->old_grand_total_amount);
         $this->assertSame(112500, $audit->new_grand_total_amount);
         $this->assertCount(2, $audit->transaction_changes);
+    }
+
+    public function test_express_sharing_profit_can_edit_nominal_only_without_changing_sheets_and_syncs_all_modules(): void
+    {
+        $this->travelTo('2026-11-28 15:30:00');
+
+        $report = SessionReport::create([
+            'report_number' => 'SR-SHARING-NOMONLY',
+            'cabang_id' => $this->expressSharingProfit->cabang_id,
+            'report_date' => '2026-11-28',
+            'event_note' => 'Sharing Nominal Only Event',
+            'event_date' => '2026-11-28',
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+            'status' => SessionReport::STATUS_WAITING_APPROVAL,
+        ]);
+        $report->crews()->attach([$this->crew->karyawan_id]);
+
+        $report->transactions()->create(['payment_method' => 'CASH', 'session_count' => 1, 'amount' => 30000]);
+        $report->transactions()->create(['payment_method' => 'QRIS', 'session_count' => 1, 'amount' => 30000]);
+
+        $approved = $this->workflowService->approve($report, $this->supervisor);
+
+        $this->actingAs($this->admin);
+        app(\App\Services\SessionCompensationService::class)->recordPayment(
+            $approved,
+            $this->admin,
+            [
+                'amount' => 200000,
+                'payment_date' => '2026-11-28',
+                'payment_method_name' => 'Transfer Bank',
+                'paid_by' => 'Panitia Acara',
+                'notes' => 'Ganti rugi event nominal custom',
+            ],
+        );
+
+        $event = \App\Models\ExpressEvent::where('event_name', 'Sharing Nominal Only Event')->firstOrFail();
+        $hppService = app(\App\Services\ExpressEventHppService::class);
+        $hppService->updateRate($event, 5000, $this->superAdmin);
+        $hppService->confirmHpp($event->fresh(), $this->superAdmin);
+
+        $finTx = FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)->sole();
+        $this->assertSame(260000, (int) $finTx->amount);
+        $this->assertSame(498, $this->branchStock($this->expressCanonical));
+
+        // Ubah HANYA nominal transaksi #1 (Tunai) 30.000 -> 55.000 tanpa mengubah jumlah lembar (tetap 1 lembar)
+        $this->actingAs($this->superAdmin);
+        $component = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $approved->id])
+            ->call('openEdit')
+            ->assertSet('isEditing', true)
+            ->assertSee('Mode Koreksi Express Sharing Profit:');
+
+        $rows = $component->get('data.transaction_corrections');
+        $keys = array_keys($rows);
+
+        $component
+            ->set("data.transaction_corrections.{$keys[0]}.new_amount", '55.000')
+            ->set('data.reason', 'Sesuaikan harga paket khusus Sharing Profit tanpa ubah lembar')
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $approved->refresh();
+        $tx1 = $approved->transactions()->orderBy('id')->firstOrFail();
+        $tx2 = $approved->transactions()->orderBy('id')->skip(1)->firstOrFail();
+
+        $this->assertSame(1, (int) $tx1->session_count);
+        $this->assertSame(55000, (int) $tx1->amount);
+        $this->assertSame('CASH', $tx1->payment_method);
+        $this->assertSame(1, (int) $tx2->session_count);
+        $this->assertSame(30000, (int) $tx2->amount);
+        $this->assertSame('QRIS', $tx2->payment_method);
+
+        $this->assertSame(2, (int) $approved->total_transactions);
+        $this->assertSame(2, (int) $approved->total_sessions);
+        $this->assertSame(55000, (int) $approved->total_cash_amount);
+        $this->assertSame(30000, (int) $approved->total_qris_amount);
+        $this->assertSame(85000, (int) $approved->grand_total_amount);
+        $this->assertSame(285000, $approved->totalEventRevenue());
+
+        // Keuangan tersinkron 260.000 -> 285.000 tanpa duplikasi
+        $this->assertSame(1, FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)->count());
+        $finTx->refresh();
+        $this->assertSame(285000, (int) $finTx->amount);
+        $finAudit = FinancialAuditLog::where('financial_transaction_id', $finTx->id)
+            ->where('action', FinancialTransaction::ACTION_UPDATED)
+            ->latest('id')
+            ->firstOrFail();
+        $this->assertSame(260000, (int) $finAudit->old_data['amount']);
+        $this->assertSame(285000, (int) $finAudit->new_data['amount']);
+
+        // HPP Express terbarui omzet & laba kotornya; jumlah lembar tetap 2
+        $event->refresh();
+        $this->assertSame(2, $event->total_allocated_sheets);
+        $this->assertSame(285000, $event->total_allocated_revenue);
+        $this->assertSame(10000, $event->calculated_hpp);
+        $this->assertSame(275000, $event->gross_profit);
+        $this->assertSame(285000, (int) $event->latestHpp->total_revenue);
+        $this->assertSame(275000, (int) $event->latestHpp->gross_profit);
+
+        // Inventory TIDAK bertambah/berkurang karena Total Lembar tetap 2
+        $this->assertSame(498, $this->branchStock($this->expressCanonical));
+        $this->assertSame(1, InventoryTransaction::where('session_report_id', $approved->id)->count());
+
+        // Audit trail mencatat detail perubahan nominal meski lembar tidak berubah
+        $audit = AuditCorrectionModel::where('session_report_id', $approved->id)->sole();
+        $this->assertSame(30000, $audit->old_cash_amount);
+        $this->assertSame(55000, $audit->new_cash_amount);
+        $this->assertSame(60000, $audit->old_grand_total_amount);
+        $this->assertSame(85000, $audit->new_grand_total_amount);
+        $this->assertCount(1, $audit->transaction_changes);
+        $this->assertSame(1, $audit->transaction_changes[0]['old_sheets']);
+        $this->assertSame(1, $audit->transaction_changes[0]['new_sheets']);
+        $this->assertSame(30000, $audit->transaction_changes[0]['old_amount']);
+        $this->assertSame(55000, $audit->transaction_changes[0]['new_amount']);
+    }
+
+    public function test_express_sharing_profit_can_override_auto_nominal_after_changing_sheets_via_session_history_table_action(): void
+    {
+        $this->travelTo('2026-11-28 15:40:00');
+
+        $report = SessionReport::create([
+            'report_number' => 'SR-SHARING-OVR',
+            'cabang_id' => $this->expressSharingProfit->cabang_id,
+            'report_date' => '2026-11-28',
+            'event_note' => 'Sharing Override Event',
+            'event_date' => '2026-11-28',
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+            'status' => SessionReport::STATUS_WAITING_APPROVAL,
+        ]);
+        $report->crews()->attach([$this->crew->karyawan_id]);
+
+        $report->transactions()->create(['payment_method' => 'CASH', 'session_count' => 1, 'amount' => 30000]);
+        $report->transactions()->create(['payment_method' => 'QRIS', 'session_count' => 1, 'amount' => 30000]);
+
+        $approved = $this->workflowService->approve($report, $this->supervisor);
+        $event = \App\Models\ExpressEvent::where('event_name', 'Sharing Override Event')->firstOrFail();
+
+        $this->actingAs($this->admin);
+        $tableTest = Livewire::test(ListSessionHistories::class)
+            ->mountTableAction('edit_koreksi_audit', $approved);
+
+        $rows = $tableTest->get('mountedTableActionsData.0.transaction_corrections');
+        $keys = array_keys($rows);
+
+        // Ubah lembar 1 -> 2 (auto-fill 45.000) lalu override nominal manual ke 50.000
+        $tableTest
+            ->set("mountedTableActionsData.0.transaction_corrections.{$keys[0]}.new_sheets", 2)
+            ->assertSet("mountedTableActionsData.0.transaction_corrections.{$keys[0]}.new_amount", '45.000')
+            ->set("mountedTableActionsData.0.transaction_corrections.{$keys[0]}.new_amount", '50.000')
+            ->set('mountedTableActionsData.0.reason', 'Override harga deal 2 lembar Rp 50.000 via tabel riwayat')
+            ->callMountedTableAction()
+            ->assertHasNoTableActionErrors();
+
+        $approved->refresh();
+        $tx1 = $approved->transactions()->orderBy('id')->firstOrFail();
+        $tx2 = $approved->transactions()->orderBy('id')->skip(1)->firstOrFail();
+
+        $this->assertSame(2, (int) $tx1->session_count);
+        $this->assertSame(50000, (int) $tx1->amount);
+        $this->assertSame(1, (int) $tx2->session_count);
+        $this->assertSame(30000, (int) $tx2->amount);
+
+        $this->assertSame(3, (int) $approved->total_sessions);
+        $this->assertSame(50000, (int) $approved->total_cash_amount);
+        $this->assertSame(30000, (int) $approved->total_qris_amount);
+        $this->assertSame(80000, (int) $approved->grand_total_amount);
+
+        $this->assertSame(80000, (int) FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)->sole()->amount);
+        $event->refresh();
+        $this->assertSame(3, $event->total_allocated_sheets);
+        $this->assertSame(80000, $event->total_allocated_revenue);
+        $this->assertSame(497, $this->branchStock($this->expressCanonical));
+    }
+
+    public function test_express_sharing_profit_summary_only_report_can_edit_cash_and_qris_nominals_directly(): void
+    {
+        $this->travelTo('2026-11-28 15:50:00');
+
+        $report = SessionReport::create([
+            'report_number' => 'SR-SHARING-SUM',
+            'cabang_id' => $this->expressSharingProfit->cabang_id,
+            'report_date' => '2026-11-28',
+            'event_note' => 'Sharing Summary Only Event',
+            'event_date' => '2026-11-28',
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+            'approved_by' => $this->supervisor->karyawan_id,
+            'approved_at' => now(),
+            'total_transactions' => 3,
+            'total_sessions' => 5,
+            'total_cash_amount' => 90000,
+            'total_qris_amount' => 60000,
+            'grand_total_amount' => 150000,
+            'status' => SessionReport::STATUS_APPROVED,
+        ]);
+
+        app(SessionReportFinancialService::class)->syncOnApproval($report, $this->supervisor);
+        app(SessionReportInventoryService::class)->syncForReport($report, $this->supervisor);
+        $event = app(\App\Services\ExpressEventSyncService::class)->syncSingleReport($report, $this->supervisor);
+        $this->assertNotNull($event);
+
+        $this->assertSame(495, $this->branchStock($this->expressCanonical));
+
+        $this->actingAs($this->admin);
+        Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
+            ->call('openEdit')
+            ->assertSet('isEditing', true)
+            ->assertSee('Total Tunai Setelah Koreksi')
+            ->assertSee('Total QRIS Setelah Koreksi')
+            ->set('data.new_total_sessions', 4)
+            ->set('data.new_total_sheets', 6)
+            ->set('data.new_cash_amount', '110.000')
+            ->set('data.new_qris_amount', '75.000')
+            ->set('data.reason', 'Koreksi langsung tunai & QRIS rekap Express Sharing Profit tanpa rincian tx')
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $report->refresh();
+        $this->assertSame(4, (int) $report->total_transactions);
+        $this->assertSame(6, (int) $report->total_sessions);
+        $this->assertSame(110000, (int) $report->total_cash_amount);
+        $this->assertSame(75000, (int) $report->total_qris_amount);
+        $this->assertSame(185000, (int) $report->grand_total_amount);
+
+        $this->assertSame(185000, (int) FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)->sole()->amount);
+        $event->refresh();
+        $this->assertSame(4, $event->total_allocated_sessions);
+        $this->assertSame(6, $event->total_allocated_sheets);
+        $this->assertSame(185000, $event->total_allocated_revenue);
+        $this->assertSame(494, $this->branchStock($this->expressCanonical));
+
+        $audit = AuditCorrectionModel::where('session_report_id', $report->id)->sole();
+        $this->assertSame(90000, $audit->old_cash_amount);
+        $this->assertSame(110000, $audit->new_cash_amount);
+        $this->assertSame(60000, $audit->old_qris_amount);
+        $this->assertSame(75000, $audit->new_qris_amount);
+        $this->assertSame(150000, $audit->old_grand_total_amount);
+        $this->assertSame(185000, $audit->new_grand_total_amount);
+    }
+
+    public function test_newspaper_janus_ignores_custom_nominal_overrides_and_rejects_negative_custom_amount(): void
+    {
+        $this->travelTo('2026-11-28 15:55:00');
+        $janusReport = $this->createApprovedJanusReport('SR-JANUS-STRICT', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000],
+        ]);
+        $trx = $janusReport->transactions()->sole();
+
+        $this->actingAs($this->superAdmin);
+        Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $janusReport->id])
+            ->call('openEdit')
+            ->assertSee('Aturan Harga Newspaper Janus Aktif:')
+            ->assertSee('Nominal Otomatis')
+            ->assertDontSee('Nominal Sesudah');
+
+        // Meskipun service dipanggil dengan nominal custom, Newspaper Janus tetap memaksa aturan harga resmi (2 lbr = 45.000)
+        $updatedJanus = $this->auditService->correctTotals(
+            $janusReport,
+            $this->superAdmin,
+            1,
+            2,
+            'Janus harus tetap patuh aturan harga',
+            [$trx->id => 2],
+            [$trx->id => 99999],
+        );
+
+        $trx->refresh();
+        $this->assertSame(2, (int) $trx->session_count);
+        $this->assertSame(45000, (int) $trx->amount);
+        $this->assertSame(45000, (int) $updatedJanus->grand_total_amount);
+
+        // Nominal custom negatif ditolak oleh service
+        $sharingReport = $this->createApprovedReportForBranch($this->expressSharingProfit, 'SR-SHR-NEG', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000],
+        ]);
+        $sharingTrx = $sharingReport->transactions()->sole();
+
+        try {
+            $this->auditService->correctTotals(
+                $sharingReport,
+                $this->superAdmin,
+                1,
+                1,
+                'Nominal negatif ilegal',
+                [$sharingTrx->id => 1],
+                [$sharingTrx->id => -5000],
+            );
+            $this->fail('Seharusnya menolak nominal custom negatif.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertArrayHasKey('transaction_corrections', $e->errors());
+        }
     }
 
     public function test_scenario_8_non_eligible_branches_and_unauthorized_roles_and_atomic_rollback(): void

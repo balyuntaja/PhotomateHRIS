@@ -304,6 +304,9 @@ class SessionHistoryResource extends Resource
                                 $payload['sheets'],
                                 (string) ($data['reason'] ?? ''),
                                 $payload['transaction_sheets'],
+                                $payload['transaction_amounts'],
+                                $payload['cash_amount'],
+                                $payload['qris_amount'],
                             );
 
                             Notification::make()

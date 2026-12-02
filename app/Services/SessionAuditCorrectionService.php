@@ -6,6 +6,7 @@ use App\Models\Karyawan;
 use App\Models\SessionReport;
 use App\Models\SessionReportAuditCorrection;
 use App\Models\SessionTransaction;
+use App\Utils\RupiahHelper;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -23,10 +24,12 @@ class SessionAuditCorrectionService
     ) {}
 
     /**
-     * Koreksi audit Total Sesi, Total Lembar, dan detail transaksi (khusus Newspaper Janus)
+     * Koreksi audit Total Sesi, Total Lembar, dan detail transaksi
+     * (Newspaper Janus: harga otomatis dari lembar; Express Sharing Profit: lembar & nominal dapat diedit)
      * oleh Admin atau Super Admin pada Riwayat Rekap Sesi.
      *
      * @param  array<int|string, mixed>  $transactionSheets  Map [session_transaction_id => new_sheets] atau list item repeater
+     * @param  array<int|string, mixed>  $transactionAmounts  Map [session_transaction_id => new_amount] khusus Express Sharing Profit
      *
      * @throws AuthorizationException
      * @throws ValidationException
@@ -38,6 +41,9 @@ class SessionAuditCorrectionService
         int $newTotalSheets,
         string $reason,
         array $transactionSheets = [],
+        array $transactionAmounts = [],
+        ?int $newCashAmount = null,
+        ?int $newQrisAmount = null,
     ): SessionReport {
         if ((! $actor->isAdminOrSuperAdmin() && ! $actor->can('correct_session_report_audit'))
             || Gate::forUser($actor)->denies('correctAuditTotals', $report)) {
@@ -58,12 +64,30 @@ class SessionAuditCorrectionService
         }
 
         $normalizedTxMap = $this->normalizeTransactionSheetMap($transactionSheets, $errors);
+        $normalizedAmountMap = $this->normalizeTransactionAmountMap($transactionAmounts, $errors);
+
+        if ($newCashAmount !== null && $newCashAmount < 0) {
+            $errors['new_cash_amount'] = 'Total Tunai setelah koreksi tidak boleh bernilai negatif.';
+        }
+        if ($newQrisAmount !== null && $newQrisAmount < 0) {
+            $errors['new_qris_amount'] = 'Total QRIS setelah koreksi tidak boleh bernilai negatif.';
+        }
 
         if ($errors !== []) {
             throw ValidationException::withMessages($errors);
         }
 
-        return DB::transaction(function () use ($report, $actor, $newTotalSessions, $newTotalSheets, $trimmedReason, $normalizedTxMap): SessionReport {
+        return DB::transaction(function () use (
+            $report,
+            $actor,
+            $newTotalSessions,
+            $newTotalSheets,
+            $trimmedReason,
+            $normalizedTxMap,
+            $normalizedAmountMap,
+            $newCashAmount,
+            $newQrisAmount,
+        ): SessionReport {
             /** @var SessionReport $lockedReport */
             $lockedReport = SessionReport::query()
                 ->lockForUpdate()
@@ -77,19 +101,24 @@ class SessionAuditCorrectionService
             $oldGrandTotalAmount = (int) $lockedReport->grand_total_amount;
 
             $supportsTxPriceCorrection = $lockedReport->usesTransactionAuditPriceCorrection();
+            $allowsCustomNominalEdit = $lockedReport->isExpressSharingProfit();
             $transactionChanges = [];
             $financialUpdated = false;
             $effectiveNewTotalSessions = $newTotalSessions;
             $effectiveNewTotalSheets = $newTotalSheets;
 
-            if ($supportsTxPriceCorrection && $normalizedTxMap !== []) {
+            $targetTxIds = $allowsCustomNominalEdit
+                ? array_values(array_unique(array_merge(array_keys($normalizedTxMap), array_keys($normalizedAmountMap))))
+                : array_keys($normalizedTxMap);
+
+            if ($supportsTxPriceCorrection && $targetTxIds !== []) {
                 $orderedTransactions = $lockedReport->transactions->values();
                 $txNumberById = [];
                 foreach ($orderedTransactions as $index => $trxItem) {
                     $txNumberById[(int) $trxItem->id] = $index + 1;
                 }
 
-                foreach (array_keys($normalizedTxMap) as $targetTxId) {
+                foreach ($targetTxIds as $targetTxId) {
                     if (! isset($txNumberById[$targetTxId])) {
                         throw ValidationException::withMessages([
                             'transaction_corrections' => "Transaksi #{$targetTxId} tidak ditemukan pada rekap {$lockedReport->report_number}.",
@@ -97,15 +126,14 @@ class SessionAuditCorrectionService
                     }
                 }
 
-                // Perbarui HANYA transaksi Newspaper Janus yang jumlah lembarnya dikoreksi.
+                // Perbarui HANYA transaksi yang lembar atau nominalnya dikoreksi.
                 // Transaksi lain dan metode pembayaran setiap transaksi tetap utuh.
                 foreach ($orderedTransactions as $trxItem) {
                     $trxId = (int) $trxItem->id;
-                    if (! array_key_exists($trxId, $normalizedTxMap)) {
+                    if (! in_array($trxId, $targetTxIds, true)) {
                         continue;
                     }
 
-                    $newTrxSheets = $normalizedTxMap[$trxId];
                     /** @var SessionTransaction $lockedTrx */
                     $lockedTrx = SessionTransaction::query()
                         ->where('session_report_id', $lockedReport->id)
@@ -115,11 +143,21 @@ class SessionAuditCorrectionService
                     $oldTrxSheets = (int) $lockedTrx->session_count;
                     $oldTrxAmount = (int) $lockedTrx->amount;
 
-                    if ($newTrxSheets === $oldTrxSheets) {
-                        continue;
+                    $newTrxSheets = array_key_exists($trxId, $normalizedTxMap)
+                        ? $normalizedTxMap[$trxId]
+                        : $oldTrxSheets;
+
+                    if ($allowsCustomNominalEdit && array_key_exists($trxId, $normalizedAmountMap)) {
+                        $newTrxAmount = $normalizedAmountMap[$trxId];
+                    } elseif ($newTrxSheets !== $oldTrxSheets) {
+                        $newTrxAmount = $this->pricingService->calculateSessionPrice($newTrxSheets, $lockedReport->report_date);
+                    } else {
+                        $newTrxAmount = $oldTrxAmount;
                     }
 
-                    $newTrxAmount = $this->pricingService->calculateSessionPrice($newTrxSheets, $lockedReport->report_date);
+                    if ($newTrxSheets === $oldTrxSheets && $newTrxAmount === $oldTrxAmount) {
+                        continue;
+                    }
 
                     $lockedTrx->session_count = $newTrxSheets;
                     $lockedTrx->amount = $newTrxAmount;
@@ -182,6 +220,25 @@ class SessionAuditCorrectionService
                 $lockedReport->total_qris_amount = $qrisAmount;
                 $lockedReport->total_qris_sessions = $qrisSheets;
                 $lockedReport->total_qris_transactions = $qrisTrxCount;
+                $lockedReport->grand_total_amount = $newGrandTotalAmount;
+                $lockedReport->has_audit_correction = true;
+                $lockedReport->saveQuietly();
+                $lockedReport->allowAuthorizedApprovedMutation(false);
+
+                $financialUpdated = $cashAmount !== $oldCashAmount
+                    || $qrisAmount !== $oldQrisAmount
+                    || $newGrandTotalAmount !== $oldGrandTotalAmount;
+            } elseif ($allowsCustomNominalEdit && $lockedReport->transactions->isEmpty() && ($newCashAmount !== null || $newQrisAmount !== null)) {
+                // Rekap Express Sharing Profit tanpa baris detail transaksi: perbarui nominal ringkasan langsung
+                $cashAmount = $newCashAmount ?? $oldCashAmount;
+                $qrisAmount = $newQrisAmount ?? $oldQrisAmount;
+                $newGrandTotalAmount = $cashAmount + $qrisAmount;
+
+                $lockedReport->allowAuthorizedApprovedMutation(true);
+                $lockedReport->total_transactions = $effectiveNewTotalSessions;
+                $lockedReport->total_sessions = $effectiveNewTotalSheets;
+                $lockedReport->total_cash_amount = $cashAmount;
+                $lockedReport->total_qris_amount = $qrisAmount;
                 $lockedReport->grand_total_amount = $newGrandTotalAmount;
                 $lockedReport->has_audit_correction = true;
                 $lockedReport->saveQuietly();
@@ -307,12 +364,83 @@ class SessionAuditCorrectionService
             }
 
             if ($sheetsRaw === null || $sheetsRaw === '' || ! is_numeric($sheetsRaw) || (int) $sheetsRaw < 1) {
-                $errors['transaction_corrections'] = 'Jumlah lembar setiap transaksi Newspaper Janus minimal harus 1 lembar.';
+                $errors['transaction_corrections'] = 'Jumlah lembar setiap transaksi minimal harus 1 lembar.';
 
                 continue;
             }
 
             $map[$txId] = (int) $sheetsRaw;
+        }
+
+        return $map;
+    }
+
+    /**
+     * Normalisasi input koreksi nominal per transaksi (khusus Express Sharing Profit)
+     * menjadi map [transaction_id => new_amount].
+     *
+     * @param  array<int|string, mixed>  $raw
+     * @param  array<string, string>  $errors
+     * @return array<int, int>
+     */
+    protected function normalizeTransactionAmountMap(array $raw, array &$errors): array
+    {
+        if ($raw === []) {
+            return [];
+        }
+
+        $map = [];
+
+        foreach ($raw as $key => $value) {
+            if (is_array($value)) {
+                $txId = (int) ($value['session_transaction_id'] ?? $value['id'] ?? $key);
+                if (! array_key_exists('new_amount', $value) && ! array_key_exists('amount', $value)) {
+                    continue;
+                }
+                $amountRaw = $value['new_amount'] ?? $value['amount'] ?? null;
+            } else {
+                $txId = (int) $key;
+                $amountRaw = $value;
+            }
+
+            if ($txId <= 0) {
+                continue;
+            }
+
+            if ($amountRaw === null || $amountRaw === '') {
+                $errors['transaction_corrections'] = 'Nominal setiap transaksi wajib diisi dan tidak boleh bernilai negatif.';
+
+                continue;
+            }
+
+            if (is_int($amountRaw) || is_float($amountRaw)) {
+                $parsed = (int) round((float) $amountRaw);
+                if ($parsed < 0) {
+                    $errors['transaction_corrections'] = 'Nominal setiap transaksi tidak boleh bernilai negatif.';
+
+                    continue;
+                }
+
+                $map[$txId] = $parsed;
+
+                continue;
+            }
+
+            $rawString = trim((string) $amountRaw);
+            if ($rawString === '' || str_starts_with($rawString, '-') || ! preg_match('/\d/', $rawString)) {
+                $errors['transaction_corrections'] = 'Nominal setiap transaksi harus berupa angka bulat nonnegatif (>= 0).';
+
+                continue;
+            }
+
+            $parsed = RupiahHelper::toInt($rawString);
+            if ($parsed < 0) {
+                $errors['transaction_corrections'] = 'Nominal setiap transaksi tidak boleh bernilai negatif.';
+
+                continue;
+            }
+
+            $map[$txId] = $parsed;
         }
 
         return $map;
