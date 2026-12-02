@@ -415,6 +415,47 @@ class ManajemenHppAllBranchesTest extends TestCase
         ]);
     }
 
+    public function test_12b_reposting_after_reopen_or_soft_delete_restores_transaction_without_duplicate_key_error(): void
+    {
+        $report = $this->createApprovedReport($this->cabangJanus, '2026-11-07', 51, 51, 2000000);
+        $service = app(BoothHppService::class);
+        $accountingService = app(BoothHppAccountingService::class);
+        $service->syncApprovedRecaps('Janus');
+
+        $record = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
+        $service->setTariff($record, 8000, $this->financeUser);
+        $service->confirmHpp($record, $this->financeUser);
+
+        // Posting pertama kali: 51 * 8.000 = 408.000
+        $firstTx = $accountingService->postHpp($record, $this->financeUser);
+        $this->assertSame(408000, (int) $firstTx->amount);
+
+        // Buka kembali (men-soft-delete FinancialTransaction) -> ubah tarif -> konfirmasi -> posting ulang
+        $service->reopenHpp($record, 'Koreksi tarif HPP November', $this->financeUser);
+        $this->assertSoftDeleted('financial_transactions', ['id' => $firstTx->id]);
+
+        $record->refresh();
+        $service->setTariff($record, 9000, $this->financeUser);
+        $service->confirmHpp($record, $this->financeUser);
+
+        $repostedTx = $accountingService->postHpp($record, $this->financeUser);
+        $this->assertSame($firstTx->id, $repostedTx->id);
+        $this->assertNull($repostedTx->fresh()->deleted_at);
+        $this->assertSame(459000, (int) $repostedTx->fresh()->amount); // 51 * 9.000
+        $this->assertStringStartsWith('HPP Janus (51 lbr @ Rp 9.000)', (string) $repostedTx->fresh()->description);
+        $this->assertSame(BoothSessionHpp::STATUS_POSTED, $record->fresh()->status);
+        $this->assertSame($repostedTx->id, $record->fresh()->financial_transaction_id);
+
+        // Skenario 2: Transaksi dihapus manual (soft delete) di Transaksi Keuangan lalu di-post ulang
+        $repostedTx->delete();
+        $this->assertSoftDeleted('financial_transactions', ['id' => $repostedTx->id]);
+
+        $restoredTx = $accountingService->postHpp($record->fresh(), $this->financeUser);
+        $this->assertSame($repostedTx->id, $restoredTx->id);
+        $this->assertNull($restoredTx->fresh()->deleted_at);
+        $this->assertSame(1, FinancialTransaction::withTrashed()->where('source_type', 'booth_session_hpp')->where('source_id', (string) $record->id)->count());
+    }
+
     // =========================================================================
     // 5. SETTING TARIF STANDAR & BULK CONFIRM
     // =========================================================================

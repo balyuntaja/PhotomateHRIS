@@ -92,32 +92,46 @@ class BoothHppAccountingService
             $rateFormatted = RupiahHelper::format($lockedRecord->hpp_rate_per_sheet ?? 0);
             $description = "HPP {$lockedRecord->booth_type} ({$lockedRecord->total_sheets} lbr @ {$rateFormatted}) - Rekap {$recapNumber}";
 
-            // Idempotency: periksa apakah transaksi sudah pernah dibuat
-            $transaction = FinancialTransaction::where('source_type', self::SOURCE_TYPE)
-                ->where('source_id', $lockedRecord->id)
+            $sourceId = (string) $lockedRecord->id;
+            $reportDate = $lockedRecord->report_date;
+            $actorId = $actor?->karyawan_id ?? auth()->id();
+
+            $attributes = [
+                'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+                'amount' => (int) $lockedRecord->total_hpp,
+                'transaction_date' => $reportDate?->toDateString(),
+                'period_year' => $reportDate ? (int) $reportDate->year : null,
+                'period_month' => $reportDate ? (int) $reportDate->month : null,
+                'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+                'description' => $description,
+                'category_id' => $category->id,
+                'parent_category_id' => $category->parent_category_id,
+                'account_id' => $accountId,
+                'cabang_id' => $cabangId,
+            ];
+
+            // Idempotency: periksa termasuk entri yang di-soft-delete (pasca-reopen atau terhapus manual)
+            // agar pemulihan tidak memicu pelanggaran unique key (source_type, source_id).
+            $transaction = FinancialTransaction::withTrashed()
+                ->where('source_type', self::SOURCE_TYPE)
+                ->where('source_id', $sourceId)
+                ->lockForUpdate()
                 ->first();
 
             if ($transaction) {
-                $transaction->update([
-                    'amount' => (int) $lockedRecord->total_hpp,
-                    'transaction_date' => $lockedRecord->report_date->toDateString(),
-                    'description' => $description,
-                    'category_id' => $category->id,
-                    'account_id' => $accountId,
-                    'cabang_id' => $cabangId,
-                ]);
+                if ($transaction->trashed()) {
+                    $transaction->restore();
+                }
+
+                $transaction->fill($attributes + [
+                    'updated_by' => $actorId,
+                ])->save();
             } else {
-                $transaction = FinancialTransaction::create([
-                    'transaction_date' => $lockedRecord->report_date->toDateString(),
-                    'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
-                    'category_id' => $category->id,
-                    'account_id' => $accountId,
-                    'cabang_id' => $cabangId,
-                    'amount' => (int) $lockedRecord->total_hpp,
-                    'description' => $description,
+                $transaction = FinancialTransaction::create($attributes + [
                     'source_type' => self::SOURCE_TYPE,
-                    'source_id' => $lockedRecord->id,
-                    'submitted_by' => $actor?->karyawan_id,
+                    'source_id' => $sourceId,
+                    'submitted_by' => $actorId,
+                    'created_by' => $actorId,
                 ]);
             }
 
@@ -146,11 +160,21 @@ class BoothHppAccountingService
         ?string $reason = null
     ): void {
         DB::transaction(function () use ($record, $actor, $reason) {
-            $existing = FinancialTransaction::where('source_type', self::SOURCE_TYPE)
-                ->where('source_id', $record->id)
+            $existing = FinancialTransaction::query()
+                ->where('source_type', self::SOURCE_TYPE)
+                ->where('source_id', (string) $record->id)
+                ->lockForUpdate()
                 ->first();
 
             if ($existing) {
+                $trimmedReason = trim((string) $reason);
+                if ($trimmedReason !== '' && ! str_starts_with((string) $existing->description, '[REVERSED:')) {
+                    $existing->fill([
+                        'description' => "[REVERSED: {$trimmedReason}] " . $existing->description,
+                        'updated_by' => $actor?->karyawan_id ?? auth()->id(),
+                    ])->save();
+                }
+
                 $existing->delete();
             }
 
