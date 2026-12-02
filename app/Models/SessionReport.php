@@ -816,6 +816,15 @@ class SessionReport extends Model
         return app(\App\Services\BranchBonusService::class)->isEligibleBranch($this->resolveCabangWithTrashed());
     }
 
+    /**
+     * Koreksi audit per-transaksi (jumlah lembar + hitung ulang nominal otomatis via PricingService)
+     * berlaku untuk cabang Newspaper Janus dan Express Sharing Profit.
+     */
+    public function usesTransactionAuditPriceCorrection(): bool
+    {
+        return $this->isNewspaperJanus() || $this->isExpressSharingProfit();
+    }
+
     public function isGolio(): bool
     {
         $cabangName = strtolower(trim((string) $this->resolveCabangWithTrashed()?->nama_cabang));

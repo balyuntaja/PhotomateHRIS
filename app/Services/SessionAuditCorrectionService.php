@@ -76,13 +76,13 @@ class SessionAuditCorrectionService
             $oldQrisAmount = (int) $lockedReport->total_qris_amount;
             $oldGrandTotalAmount = (int) $lockedReport->grand_total_amount;
 
-            $isJanus = $lockedReport->isNewspaperJanus();
+            $supportsTxPriceCorrection = $lockedReport->usesTransactionAuditPriceCorrection();
             $transactionChanges = [];
             $financialUpdated = false;
             $effectiveNewTotalSessions = $newTotalSessions;
             $effectiveNewTotalSheets = $newTotalSheets;
 
-            if ($isJanus && $normalizedTxMap !== []) {
+            if ($supportsTxPriceCorrection && $normalizedTxMap !== []) {
                 $orderedTransactions = $lockedReport->transactions->values();
                 $txNumberById = [];
                 foreach ($orderedTransactions as $index => $trxItem) {
@@ -138,8 +138,8 @@ class SessionAuditCorrectionService
                 }
             }
 
-            if ($isJanus && $transactionChanges !== []) {
-                // Hitung ulang seluruh ringkasan Newspaper Janus berdasarkan detail transaksi terbaru;
+            if ($supportsTxPriceCorrection && $transactionChanges !== []) {
+                // Hitung ulang seluruh ringkasan berdasarkan detail transaksi terbaru;
                 // pertahankan Total Sesi ($effectiveNewTotalSessions) kecuali memang dikoreksi terpisah.
                 $freshTransactions = SessionTransaction::query()
                     ->where('session_report_id', $lockedReport->id)
@@ -191,7 +191,7 @@ class SessionAuditCorrectionService
                     || $qrisAmount !== $oldQrisAmount
                     || $newGrandTotalAmount !== $oldGrandTotalAmount;
             } else {
-                // Cabang selain Newspaper Janus (atau rekap tanpa koreksi rincian transaksi):
+                // Cabang mode manual / CSV atau rekap tanpa koreksi rincian transaksi:
                 // perbarui jumlah sesi & lembar tanpa mengubah nominal uang atau mekanisme harga.
                 $lockedReport->allowAuthorizedApprovedMutation(true);
                 $lockedReport->total_transactions = $effectiveNewTotalSessions;
@@ -237,7 +237,7 @@ class SessionAuditCorrectionService
             $this->branchBonusService->syncDailyBonusAmounts($lockedReport);
 
             if ($lockedReport->isApproved()) {
-                if ($isJanus && $financialUpdated) {
+                if ($supportsTxPriceCorrection && $financialUpdated) {
                     $this->financialService->syncOnApproval($lockedReport, $actor);
                 }
 
@@ -252,7 +252,8 @@ class SessionAuditCorrectionService
                     $oldTotalSessions,
                     $oldTotalSheets,
                     $actor,
-                    $trimmedReason
+                    $trimmedReason,
+                    syncRevenue: $financialUpdated,
                 );
 
                 $this->boothHppService->syncReportFromAuditCorrection(

@@ -187,8 +187,8 @@ class SessionReportAuditCorrectionTest extends TestCase
     public function test_role_authorization_permits_admin_and_super_admin_and_blocks_supervisor_and_crew(): void
     {
         $this->travelTo('2026-11-28 10:00:00');
-        $report = $this->createApprovedTransactionReport(
-            cabang: $this->expressSharingProfit,
+        $report = $this->createApprovedManualExpressReport(
+            cabang: $this->expressSelfRun,
             reportNumber: 'SR-AUTH-001',
             date: '2026-11-28',
             sessions: 10,
@@ -280,9 +280,9 @@ class SessionReportAuditCorrectionTest extends TestCase
     {
         $this->travelTo('2026-11-30 16:00:00');
 
-        // Data awal: 29 sesi, 35 lembar (cabang Express Sharing Profit — koreksi agregat non-Janus)
-        $report = $this->createApprovedTransactionReport(
-            cabang: $this->expressSharingProfit,
+        // Data awal: 29 sesi, 35 lembar (cabang Express Self Run — koreksi agregat non-transaksi)
+        $report = $this->createApprovedManualExpressReport(
+            cabang: $this->expressSelfRun,
             reportNumber: 'SR-20261130-001',
             date: '2026-11-30',
             sessions: 29,
@@ -371,7 +371,7 @@ class SessionReportAuditCorrectionTest extends TestCase
         $this->assertSame($originalApprover, $report->approved_by);
         $this->assertSame($originalApprovedAt, $report->approved_at?->toDateTimeString());
         $this->assertSame('2026-11-30', $report->report_date?->toDateString());
-        $this->assertSame($this->expressSharingProfit->cabang_id, $report->cabang_id);
+        $this->assertSame($this->expressSelfRun->cabang_id, $report->cabang_id);
         $this->assertSame($originalCash, (int) $report->total_cash_amount);
         $this->assertSame($originalQris, (int) $report->total_qris_amount);
         $this->assertSame($originalGrand, (int) $report->grand_total_amount);
@@ -537,8 +537,8 @@ class SessionReportAuditCorrectionTest extends TestCase
     public function test_validates_reason_and_nonnegative_integers_and_rolls_back_atomically_on_failure(): void
     {
         $this->travelTo('2026-11-28 11:00:00');
-        $report = $this->createApprovedTransactionReport(
-            cabang: $this->expressSharingProfit,
+        $report = $this->createApprovedManualExpressReport(
+            cabang: $this->expressSelfRun,
             reportNumber: 'SR-RBK-001',
             date: '2026-11-28',
             sessions: 12,
@@ -654,6 +654,34 @@ class SessionReportAuditCorrectionTest extends TestCase
                 'amount' => $isDouble ? 45000 : 30000,
             ]);
         }
+
+        return $this->workflowService->approve($report, $this->supervisor);
+    }
+
+    protected function createApprovedManualExpressReport(
+        Cabang $cabang,
+        string $reportNumber,
+        string $date,
+        int $sessions,
+        int $sheets,
+        ?string $eventName = null,
+    ): SessionReport {
+        $report = SessionReport::create([
+            'report_number' => $reportNumber,
+            'cabang_id' => $cabang->cabang_id,
+            'report_date' => $date,
+            'event_note' => $eventName,
+            'event_date' => $eventName ? $date : null,
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+            'wedding_total_sessions' => $sessions,
+            'wedding_total_sheets' => $sheets,
+            'total_transactions' => $sessions,
+            'total_sessions' => $sheets,
+            'grand_total_amount' => 0,
+            'status' => SessionReport::STATUS_WAITING_APPROVAL,
+        ]);
+        $report->crews()->attach([$this->crew->karyawan_id]);
 
         return $this->workflowService->approve($report, $this->supervisor);
     }

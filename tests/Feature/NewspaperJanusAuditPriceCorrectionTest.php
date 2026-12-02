@@ -411,31 +411,169 @@ class NewspaperJanusAuditPriceCorrectionTest extends TestCase
         $this->assertSame(45000, $audits[1]->transaction_changes[0]['new_amount']);
     }
 
-    public function test_scenario_8_non_janus_branches_and_unauthorized_roles_and_atomic_rollback(): void
+    public function test_express_sharing_profit_transaction_correction_updates_price_finance_compensation_hpp_and_inventory(): void
+    {
+        $this->travelTo('2026-11-28 13:00:00');
+
+        $report = SessionReport::create([
+            'report_number' => 'SR-EXP-SP-AUDIT',
+            'cabang_id' => $this->expressSharingProfit->cabang_id,
+            'report_date' => '2026-11-28',
+            'event_note' => 'Festival Sharing Audit',
+            'event_date' => '2026-11-28',
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+            'status' => SessionReport::STATUS_WAITING_APPROVAL,
+        ]);
+        $report->crews()->attach([$this->crew->karyawan_id]);
+
+        $report->transactions()->create(['payment_method' => 'CASH', 'session_count' => 1, 'amount' => 30000]);
+        $report->transactions()->create(['payment_method' => 'QRIS', 'session_count' => 1, 'amount' => 30000]);
+
+        $approved = $this->workflowService->approve($report, $this->supervisor);
+
+        // Catat pembayaran ganti rugi Rp 200.000 -> total revenue awal Rp 60.000 + Rp 200.000 = Rp 260.000
+        $this->actingAs($this->admin);
+        app(\App\Services\SessionCompensationService::class)->recordPayment(
+            $approved,
+            $this->admin,
+            [
+                'amount' => 200000,
+                'payment_date' => '2026-11-28',
+                'payment_method_name' => 'Transfer Bank',
+                'paid_by' => 'Panitia Acara',
+                'notes' => 'Ganti rugi awal event',
+            ],
+        );
+
+        // Set & konfirmasi HPP awal: 2 lembar * Rp 5.000 = Rp 10.000, Omzet = Rp 260.000, Laba Kotor = Rp 250.000
+        $event = \App\Models\ExpressEvent::where('event_name', 'Festival Sharing Audit')->firstOrFail();
+        $hppService = app(\App\Services\ExpressEventHppService::class);
+        $hppService->updateRate($event, 5000, $this->superAdmin);
+        $hppService->confirmHpp($event->fresh(), $this->superAdmin);
+
+        $this->assertSame(500 - 2, $this->branchStock($this->expressCanonical));
+        $this->assertSame(1, FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)->count());
+        $finTx = FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)->sole();
+        $this->assertSame(260000, (int) $finTx->amount);
+
+        // Buka Livewire Edit Koreksi Audit sebagai Admin:
+        // Transaksi #1 (Tunai): 1 -> 2 lbr (30.000 -> 45.000)
+        // Transaksi #2 (QRIS): 1 -> 3 lbr (30.000 -> 67.500)
+        $component = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $approved->id])
+            ->call('openEdit')
+            ->assertSet('isEditing', true)
+            ->assertSee('Aturan Harga Express Sharing Profit Aktif')
+            ->assertSee('Total Pendapatan Event');
+
+        $rows = $component->get('data.transaction_corrections');
+        $keys = array_keys($rows);
+
+        $component
+            ->set("data.transaction_corrections.{$keys[0]}.new_sheets", 2)
+            ->assertSet("data.transaction_corrections.{$keys[0]}.new_amount", 45000)
+            ->set("data.transaction_corrections.{$keys[1]}.new_sheets", 3)
+            ->assertSet("data.transaction_corrections.{$keys[1]}.new_amount", 67500)
+            ->set('data.reason', 'Audit Sharing Profit: koreksi lembar & nominal otomatis')
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $approved->refresh();
+        $tx1 = $approved->transactions()->orderBy('id')->firstOrFail();
+        $tx2 = $approved->transactions()->orderBy('id')->skip(1)->firstOrFail();
+
+        $this->assertSame(2, (int) $tx1->session_count);
+        $this->assertSame(45000, (int) $tx1->amount);
+        $this->assertSame('CASH', $tx1->payment_method);
+        $this->assertSame(3, (int) $tx2->session_count);
+        $this->assertSame(67500, (int) $tx2->amount);
+        $this->assertSame('QRIS', $tx2->payment_method);
+
+        // Total Sesi tetap 2; Total Lembar = 5; Tunai = 45.000; QRIS = 67.500; Grand Total Booth = 112.500; Total Event (+Ganti Rugi) = 312.500
+        $this->assertSame(2, (int) $approved->total_transactions);
+        $this->assertSame(5, (int) $approved->total_sessions);
+        $this->assertSame(45000, (int) $approved->total_cash_amount);
+        $this->assertSame(67500, (int) $approved->total_qris_amount);
+        $this->assertSame(112500, (int) $approved->grand_total_amount);
+        $this->assertSame(200000, $approved->validCompensationAmount());
+        $this->assertSame(312500, $approved->totalEventRevenue());
+
+        // Keuangan & Jurnal: tetap 1 transaksi gabungan (tanpa duplikasi) senilai Rp 312.500 + FinancialAuditLog
+        $this->assertSame(1, FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)->count());
+        $finTx->refresh();
+        $this->assertSame(312500, (int) $finTx->amount);
+        $finAudit = FinancialAuditLog::where('financial_transaction_id', $finTx->id)
+            ->where('action', FinancialTransaction::ACTION_UPDATED)
+            ->latest('id')
+            ->firstOrFail();
+        $this->assertSame(260000, (int) $finAudit->old_data['amount']);
+        $this->assertSame(312500, (int) $finAudit->new_data['amount']);
+
+        // Manajemen HPP Express: omzet, lembar, HPP (5 * 5.000 = 25.000), & laba kotor (312.500 - 25.000 = 287.500) ikut terbarui tanpa duplikasi relasi
+        $event->refresh();
+        $this->assertSame(1, $event->recaps()->count());
+        $this->assertSame(2, $event->total_allocated_sessions);
+        $this->assertSame(5, $event->total_allocated_sheets);
+        $this->assertSame(312500, $event->total_allocated_revenue);
+        $this->assertSame(25000, $event->calculated_hpp);
+        $this->assertSame(287500, $event->gross_profit);
+        $this->assertSame(5, (int) $event->latestHpp->total_sheets);
+        $this->assertSame(312500, (int) $event->latestHpp->total_revenue);
+        $this->assertSame(25000, (int) $event->latestHpp->total_hpp);
+        $this->assertSame(287500, (int) $event->latestHpp->gross_profit);
+        $this->assertTrue(\App\Models\ExpressEventAuditLog::where('express_event_id', $event->id)->where('action', 'AUDIT_SYNCED')->exists());
+
+        // Inventory Express berkurang strictly by delta (+3 lembar): 498 -> 495, netto = 5
+        $this->assertSame(495, $this->branchStock($this->expressCanonical));
+        $this->assertSame(5, app(SessionReportInventoryService::class)->getNetDeductedSheets($approved));
+
+        // Audit trail menyimpan perubahan kedua transaksi + grand total lama -> baru
+        $audit = AuditCorrectionModel::where('session_report_id', $approved->id)->sole();
+        $this->assertSame('Admin Operasional', $audit->corrected_by_name);
+        $this->assertSame(60000, $audit->old_grand_total_amount);
+        $this->assertSame(112500, $audit->new_grand_total_amount);
+        $this->assertCount(2, $audit->transaction_changes);
+    }
+
+    public function test_scenario_8_non_eligible_branches_and_unauthorized_roles_and_atomic_rollback(): void
     {
         $this->travelTo('2026-11-28 16:00:00');
 
-        // 1. Express & Golio tidak mengubah harga/nominal saat dilakukan koreksi audit lembar
-        $expressReport = $this->createApprovedReportForBranch($this->expressSharingProfit, 'SR-EXP-NONJNS', '2026-11-28', [
-            ['method' => 'CASH', 'amount' => 30000],
-            ['method' => 'QRIS', 'amount' => 30000],
+        // 1. Express Self Run & Golio tidak mengubah harga/nominal saat dilakukan koreksi audit lembar
+        $expressSelfRunCabang = $this->makeBranch('C0009', 'Express Self Run');
+        $selfRunReport = SessionReport::create([
+            'report_number' => 'SR-SLF-NONJNS',
+            'cabang_id' => $expressSelfRunCabang->cabang_id,
+            'report_date' => '2026-11-28',
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+            'wedding_total_sessions' => 2,
+            'wedding_total_sheets' => 2,
+            'total_transactions' => 2,
+            'total_sessions' => 2,
+            'grand_total_amount' => 0,
+            'status' => SessionReport::STATUS_WAITING_APPROVAL,
         ]);
+        $selfRunReport->crews()->attach([$this->crew->karyawan_id]);
+        $selfRunReport = $this->workflowService->approve($selfRunReport, $this->supervisor);
+
         $golioReport = $this->createApprovedReportForBranch($this->golioCabang, 'SR-GOL-NONJNS', '2026-11-28', [
             ['method' => 'CASH', 'amount' => 35000],
             ['method' => 'QRIS', 'amount' => 35000],
         ]);
 
         $this->actingAs($this->superAdmin);
-        $this->assertFalse(SessionReportAuditCorrection::usesJanusTransactionCorrection($expressReport));
-        $this->assertFalse(SessionReportAuditCorrection::usesJanusTransactionCorrection($golioReport));
+        $this->assertFalse(SessionReportAuditCorrection::usesTransactionPriceCorrection($selfRunReport));
+        $this->assertFalse(SessionReportAuditCorrection::usesTransactionPriceCorrection($golioReport));
 
-        $this->auditService->correctTotals($expressReport, $this->superAdmin, 2, 4, 'Koreksi Express tanpa ubah uang');
+        $this->auditService->correctTotals($selfRunReport, $this->superAdmin, 2, 4, 'Koreksi Self Run tanpa ubah uang');
         $this->auditService->correctTotals($golioReport, $this->superAdmin, 2, 4, 'Koreksi Golio tanpa ubah uang');
 
-        $expressReport->refresh();
+        $selfRunReport->refresh();
         $golioReport->refresh();
-        $this->assertSame(4, (int) $expressReport->total_sessions);
-        $this->assertSame(60000, (int) $expressReport->grand_total_amount);
+        $this->assertSame(4, (int) $selfRunReport->total_sessions);
+        $this->assertSame(0, (int) $selfRunReport->grand_total_amount);
         $this->assertSame(4, (int) $golioReport->total_sessions);
         $this->assertSame(70000, (int) $golioReport->grand_total_amount);
 

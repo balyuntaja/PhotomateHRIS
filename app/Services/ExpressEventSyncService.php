@@ -378,7 +378,8 @@ class ExpressEventSyncService
         int $oldSessions,
         int $oldSheets,
         Karyawan $actor,
-        string $reason
+        string $reason,
+        bool $syncRevenue = false,
     ): void {
         if (! Schema::hasTable('express_events') || ! Schema::hasTable('express_event_recaps')) {
             return;
@@ -399,7 +400,7 @@ class ExpressEventSyncService
         $newSheets = $report->totalSheetCount();
 
         foreach ($eventIds as $eventId) {
-            DB::transaction(function () use ($eventId, $report, $oldSessions, $oldSheets, $newSessions, $newSheets, $actor, $reason): void {
+            DB::transaction(function () use ($eventId, $report, $oldSessions, $oldSheets, $newSessions, $newSheets, $actor, $reason, $syncRevenue): void {
                 /** @var ExpressEvent|null $lockedEvent */
                 $lockedEvent = ExpressEvent::where('id', $eventId)->lockForUpdate()->first();
                 if (! $lockedEvent || $lockedEvent->isFinalized()) {
@@ -424,12 +425,21 @@ class ExpressEventSyncService
 
                 $oldAllocSessions = (int) $alloc->allocated_sessions;
                 $oldAllocSheets = (int) $alloc->allocated_sheets;
+                $oldAllocRevenue = (int) $alloc->allocated_revenue;
 
-                // Perbarui alokasi sesi & lembar mengikuti rekap sumber tanpa menggandakan relasi atau mengubah omzet
-                $alloc->update([
+                $allocUpdates = [
                     'allocated_sessions' => $newSessions,
                     'allocated_sheets' => $newSheets,
-                ]);
+                ];
+
+                $newAllocRevenue = $oldAllocRevenue;
+                if ($syncRevenue && ! $lockedEvent->requiresInvoice() && $report->isExpressSharingProfit()) {
+                    $newAllocRevenue = $report->totalEventRevenue();
+                    $allocUpdates['allocated_revenue'] = $newAllocRevenue;
+                }
+
+                // Perbarui alokasi sesi, lembar (dan omzet untuk Express Sharing Profit) tanpa menggandakan relasi
+                $alloc->update($allocUpdates);
 
                 $lockedEvent->unsetRelation('recaps');
                 $lockedEvent->load(['recaps.sessionReport.cabang', 'recaps.latestAllocation']);
@@ -479,21 +489,26 @@ class ExpressEventSyncService
                         'report_number' => $report->report_number,
                         'allocated_sessions' => $oldAllocSessions,
                         'allocated_sheets' => $oldAllocSheets,
+                        'allocated_revenue' => $oldAllocRevenue,
                     ],
                     [
                         'session_report_id' => $report->id,
                         'report_number' => $report->report_number,
                         'allocated_sessions' => $newSessions,
                         'allocated_sheets' => $newSheets,
+                        'allocated_revenue' => $newAllocRevenue,
                         'reason' => $reason,
                     ],
                     sprintf(
-                        'Sinkronisasi koreksi audit %s (Sesi %d -> %d, Lembar %d -> %d). Alasan: %s',
+                        'Sinkronisasi koreksi audit %s (Sesi %d -> %d, Lembar %d -> %d%s). Alasan: %s',
                         $report->report_number,
                         $oldSessions,
                         $newSessions,
                         $oldSheets,
                         $newSheets,
+                        $newAllocRevenue !== $oldAllocRevenue
+                            ? sprintf(', Omzet Rp %s -> Rp %s', number_format($oldAllocRevenue, 0, ',', '.'), number_format($newAllocRevenue, 0, ',', '.'))
+                            : '',
                         $reason
                     ),
                     $actor->karyawan_id

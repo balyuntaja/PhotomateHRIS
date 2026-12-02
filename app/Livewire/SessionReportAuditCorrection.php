@@ -47,16 +47,22 @@ class SessionReportAuditCorrection extends Component implements HasForms
         $this->fillFormFromReport();
     }
 
-    public static function usesJanusTransactionCorrection(?SessionReport $report): bool
+    public static function usesTransactionPriceCorrection(?SessionReport $report): bool
     {
         return $report !== null
-            && $report->isNewspaperJanus()
+            && $report->usesTransactionAuditPriceCorrection()
             && $report->transactions()->exists();
+    }
+
+    public static function usesJanusTransactionCorrection(?SessionReport $report): bool
+    {
+        return static::usesTransactionPriceCorrection($report);
     }
 
     public static function formSchema(?SessionReport $report = null): array
     {
-        $isJanusWithTransactions = static::usesJanusTransactionCorrection($report);
+        $usesTransactionPricing = static::usesTransactionPriceCorrection($report);
+        $branchLabel = $report?->isExpressSharingProfit() ? 'Express Sharing Profit' : 'Newspaper Janus';
 
         $schema = [
             Forms\Components\Grid::make([
@@ -97,18 +103,18 @@ class SessionReportAuditCorrection extends Component implements HasForms
                 ]),
         ];
 
-        if ($isJanusWithTransactions) {
+        if ($usesTransactionPricing) {
             $schema[] = Forms\Components\Placeholder::make('janus_pricing_notice')
                 ->hiddenLabel()
                 ->content(new HtmlString(
                     '<div class="rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200">'
-                    . '<strong>Aturan Harga Newspaper Janus Aktif:</strong> Nominal setiap transaksi dihitung otomatis berdasarkan jumlah lembar sesudah koreksi sesuai aturan harga reguler (1 lembar = Rp 30.000, 2 lembar = Rp 45.000, 3 lembar = Rp 67.500, +Rp 22.500 per lembar berikutnya). Total Sesi tidak ikut berubah kecuali dikoreksi pada kolom Total Sesi di bawah.'
+                    . '<strong>Aturan Harga ' . e($branchLabel) . ' Aktif:</strong> Nominal setiap transaksi dihitung otomatis berdasarkan jumlah lembar sesudah koreksi sesuai aturan harga reguler (1 lembar = Rp 30.000, 2 lembar = Rp 45.000, 3 lembar = Rp 67.500, +Rp 22.500 per lembar berikutnya). Total Sesi tidak ikut berubah kecuali dikoreksi pada kolom Total Sesi di bawah.'
                     . '</div>'
                 ))
                 ->columnSpanFull();
 
             $schema[] = Forms\Components\Repeater::make('transaction_corrections')
-                ->label('Detail Transaksi yang Dapat Dikoreksi')
+                ->label("Detail Transaksi {$branchLabel} (Koreksi per Transaksi)")
                 ->addable(false)
                 ->deletable(false)
                 ->reorderable(false)
@@ -212,6 +218,11 @@ class SessionReportAuditCorrection extends Component implements HasForms
                     }
 
                     $newGrand = $newCash + $newQris;
+                    $compAmount = ($report && $report->isExpressSharingProfit()) ? $report->validCompensationAmount() : 0;
+                    $compRow = $compAmount > 0
+                        ? '<tr><td class="px-3 py-1.5 font-medium">Ganti Rugi (Tetap)</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($compAmount)) . '</td><td class="px-3 py-1.5 text-right font-semibold">' . e(RupiahHelper::format($compAmount)) . '</td></tr>'
+                          . '<tr class="bg-emerald-50/70 dark:bg-emerald-950/30"><td class="px-3 py-1.5 font-bold">Total Pendapatan Event</td><td class="px-3 py-1.5 text-right font-semibold">' . e(RupiahHelper::format($oldGrand + $compAmount)) . '</td><td class="px-3 py-1.5 text-right font-bold text-emerald-700 dark:text-emerald-300">' . e(RupiahHelper::format($newGrand + $compAmount)) . '</td></tr>'
+                        : '';
 
                     return new HtmlString(
                         '<div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">'
@@ -225,6 +236,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
                         . '<tr><td class="px-3 py-1.5 font-medium">Total Tunai</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($oldCash)) . '</td><td class="px-3 py-1.5 text-right font-bold text-emerald-600 dark:text-emerald-400">' . e(RupiahHelper::format($newCash)) . '</td></tr>'
                         . '<tr><td class="px-3 py-1.5 font-medium">Total QRIS</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($oldQris)) . '</td><td class="px-3 py-1.5 text-right font-bold text-primary-600 dark:text-primary-400">' . e(RupiahHelper::format($newQris)) . '</td></tr>'
                         . '<tr class="bg-gray-50/70 dark:bg-gray-800/40"><td class="px-3 py-1.5 font-bold">Grand Total</td><td class="px-3 py-1.5 text-right font-semibold">' . e(RupiahHelper::format($oldGrand)) . '</td><td class="px-3 py-1.5 text-right font-bold text-gray-900 dark:text-white">' . e(RupiahHelper::format($newGrand)) . '</td></tr>'
+                        . $compRow
                         . '</tbody></table></div>'
                     );
                 })
