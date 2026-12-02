@@ -6,7 +6,6 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Str;
 use Spatie\Permission\PermissionRegistrar;
 
 return new class extends Migration
@@ -54,18 +53,10 @@ return new class extends Migration
             });
         }
 
-        $permission = Permission::query()
-            ->where('name', self::AUDIT_CORRECTION_PERMISSION)
-            ->where('guard_name', 'web')
-            ->first();
-
-        if (! $permission) {
-            $nextId = 'P' . strtoupper(Str::random(9));
-            $permission = Permission::firstOrCreate(
-                ['name' => self::AUDIT_CORRECTION_PERMISSION, 'guard_name' => 'web'],
-                ['permission_id' => $nextId]
-            );
-        }
+        $permission = Permission::firstOrCreate([
+            'name' => self::AUDIT_CORRECTION_PERMISSION,
+            'guard_name' => 'web',
+        ]);
 
         // Berikan permission HANYA kepada role Super Admin (bukan Admin R01, Supervisor, atau Karyawan)
         $superAdminRoles = Role::query()

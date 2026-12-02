@@ -142,16 +142,16 @@ class SessionReportAuditCorrectionTest extends TestCase
         $this->supervisorRole = Role::firstOrCreate(['name' => 'Supervisor', 'guard_name' => 'web'], ['role_id' => 'R08']);
         $this->crewRole = Role::firstOrCreate(['name' => 'Karyawan', 'guard_name' => 'web'], ['role_id' => 'R07']);
 
-        $auditPerm = Permission::firstOrCreate(
-            ['name' => 'correct_session_report_audit', 'guard_name' => 'web'],
-            ['permission_id' => 'PAUDIT001']
-        );
+        $auditPerm = Permission::firstOrCreate([
+            'name' => 'correct_session_report_audit',
+            'guard_name' => 'web',
+        ]);
         $this->superAdminRole->givePermissionTo($auditPerm);
 
-        $viewPerm = Permission::firstOrCreate(
-            ['name' => 'view_session_reports', 'guard_name' => 'web'],
-            ['permission_id' => 'PSRV001']
-        );
+        $viewPerm = Permission::firstOrCreate([
+            'name' => 'view_session_reports',
+            'guard_name' => 'web',
+        ]);
         $this->adminRole->givePermissionTo($viewPerm);
         $this->supervisorRole->givePermissionTo($viewPerm);
         $this->crewRole->givePermissionTo($viewPerm);
