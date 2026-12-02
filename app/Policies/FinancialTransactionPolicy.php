@@ -35,6 +35,11 @@ class FinancialTransactionPolicy
             && $transaction->created_by === $user->karyawan_id;
     }
 
+    public function bulkUpdate(Karyawan $user): bool
+    {
+        return $user->isAdminOrSuperAdmin() || $user->can('update_keuangan_transaction');
+    }
+
     public function delete(Karyawan $user, FinancialTransaction $transaction): bool
     {
         if ($user->isSuperAdmin() || $user->can('delete_keuangan_transaction')) {

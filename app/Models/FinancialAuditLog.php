@@ -69,6 +69,7 @@ class FinancialAuditLog extends Model
         return match ($this->action) {
             FinancialTransaction::ACTION_CREATED => 'Transaksi dibuat',
             FinancialTransaction::ACTION_UPDATED => 'Transaksi diubah',
+            FinancialTransaction::ACTION_BULK_UPDATED => 'Transaksi diubah (Bulk Edit)',
             FinancialTransaction::ACTION_DELETED => 'Transaksi dihapus',
             FinancialTransaction::ACTION_RESTORED => 'Transaksi dipulihkan',
             default => $this->action,
@@ -79,7 +80,7 @@ class FinancialAuditLog extends Model
     {
         return match ($this->action) {
             FinancialTransaction::ACTION_CREATED => 'success',
-            FinancialTransaction::ACTION_UPDATED => 'warning',
+            FinancialTransaction::ACTION_UPDATED, FinancialTransaction::ACTION_BULK_UPDATED => 'warning',
             FinancialTransaction::ACTION_DELETED => 'danger',
             FinancialTransaction::ACTION_RESTORED => 'info',
             default => 'gray',

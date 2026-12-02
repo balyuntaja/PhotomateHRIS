@@ -42,6 +42,8 @@ class FinancialTransaction extends Model
 
     public const ACTION_UPDATED = 'UPDATED';
 
+    public const ACTION_BULK_UPDATED = 'BULK_UPDATED';
+
     public const ACTION_DELETED = 'DELETED';
 
     public const ACTION_RESTORED = 'RESTORED';
@@ -88,6 +90,26 @@ class FinancialTransaction extends Model
      */
     protected ?array $pendingAuditChanges = null;
 
+    protected ?string $bulkEditAuditAction = null;
+
+    protected ?string $bulkEditAuditActorId = null;
+
+    public function setBulkEditAuditContext(?string $actorId): static
+    {
+        $this->bulkEditAuditAction = self::ACTION_BULK_UPDATED;
+        $this->bulkEditAuditActorId = $actorId;
+
+        return $this;
+    }
+
+    public function clearBulkEditAuditContext(): static
+    {
+        $this->bulkEditAuditAction = null;
+        $this->bulkEditAuditActorId = null;
+
+        return $this;
+    }
+
     protected static function booted(): void
     {
         static::saving(function (self $transaction): void {
@@ -123,7 +145,7 @@ class FinancialTransaction extends Model
         });
 
         static::updating(function (self $transaction): void {
-            $transaction->updated_by = auth()->id();
+            $transaction->updated_by = $transaction->bulkEditAuditActorId ?? auth()->id();
 
             $dirty = Arr::except($transaction->getDirty(), ['updated_by', 'updated_at']);
 
@@ -140,7 +162,12 @@ class FinancialTransaction extends Model
                 return;
             }
 
-            $transaction->logAudit(self::ACTION_UPDATED, $changes['old'], $changes['new']);
+            $transaction->logAudit(
+                $transaction->bulkEditAuditAction ?? self::ACTION_UPDATED,
+                $changes['old'],
+                $changes['new'],
+                $transaction->bulkEditAuditActorId
+            );
         });
 
         static::deleted(function (self $transaction): void {
@@ -525,14 +552,14 @@ class FinancialTransaction extends Model
      * @param  array<string, mixed>|null  $oldData
      * @param  array<string, mixed>|null  $newData
      */
-    protected function logAudit(string $action, ?array $oldData, ?array $newData): void
+    protected function logAudit(string $action, ?array $oldData, ?array $newData, ?string $actorId = null): void
     {
         if (blank($oldData) && blank($newData)) {
             return;
         }
 
         $this->auditLogs()->create([
-            'user_id' => auth()->check() ? auth()->id() : null,
+            'user_id' => $actorId ?? (auth()->check() ? auth()->id() : null),
             'action' => $action,
             'old_data' => $oldData,
             'new_data' => $newData,

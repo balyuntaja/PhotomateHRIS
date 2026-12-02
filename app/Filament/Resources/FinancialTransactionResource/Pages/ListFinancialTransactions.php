@@ -8,6 +8,7 @@ use App\Filament\Resources\Pages\ListRecords;
 use App\Services\KeuanganService;
 use Filament\Actions;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Lang;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ListFinancialTransactions extends ListRecords
@@ -15,6 +16,22 @@ class ListFinancialTransactions extends ListRecords
     protected static string $resource = FinancialTransactionResource::class;
 
     protected static ?string $title = 'Transaksi Keuangan';
+
+    public function bootedInteractsWithTable(): void
+    {
+        parent::bootedInteractsWithTable();
+
+        $this->useIndonesianSelectionLabels();
+    }
+
+    protected function useIndonesianSelectionLabels(): void
+    {
+        Lang::addLines([
+            'table.selection_indicator.selected_count' => '1 transaksi dipilih|:count transaksi dipilih',
+            'table.selection_indicator.actions.select_all.label' => 'Pilih semua (:count)',
+            'table.selection_indicator.actions.deselect_all.label' => 'Batalkan Pilihan',
+        ], app()->getLocale(), 'filament-tables');
+    }
 
     protected function getHeaderActions(): array
     {

@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources;
 
+use App\Exceptions\BulkEditValidationException;
 use App\Filament\Forms\Components\EvidenceUpload;
 use App\Filament\Resources\FinancialTransactionResource\Pages;
 use App\Models\FinancialAccount;
@@ -11,6 +12,7 @@ use App\Models\FinancialParty;
 use App\Models\FinancialTransaction;
 use App\Models\Karyawan;
 use App\Services\ExpressRekapService;
+use App\Services\FinancialTransactionBulkEditService;
 use App\Services\InvoiceFinancialService;
 use App\Services\KeuanganService;
 use App\Services\LuminashImportService;
@@ -24,12 +26,18 @@ use Filament\Forms\Get;
 use Filament\Forms\Set;
 use Filament\Infolists;
 use Filament\Infolists\Infolist;
+use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
+use Filament\Support\Exceptions\Halt;
 use Filament\Support\RawJs;
 use Filament\Tables;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
+use Throwable;
 
 class FinancialTransactionResource extends Resource
 {
@@ -636,14 +644,292 @@ class FinancialTransactionResource extends Resource
                     ->successNotificationTitle('Transaksi berhasil dipulihkan.'),
             ])
             ->bulkActions([
+                self::bulkEditAction(),
                 Tables\Actions\BulkActionGroup::make([
                     Tables\Actions\DeleteBulkAction::make()
                         ->label('Hapus Terpilih'),
-                ]),
+                ])->label('Aksi Lainnya'),
             ])
             ->emptyStateHeading('Belum ada transaksi')
             ->emptyStateDescription('Mulai catat pemasukan dan pengeluaran Photomate di sini.')
             ->emptyStateIcon('heroicon-o-wallet');
+    }
+
+    public static function bulkEditAction(): Tables\Actions\BulkAction
+    {
+        return Tables\Actions\BulkAction::make('bulk_edit')
+            ->label('Bulk Edit')
+            ->icon('heroicon-o-pencil-square')
+            ->color('warning')
+            ->visible(function (): bool {
+                $user = Auth::user();
+
+                return $user instanceof Karyawan
+                    && Gate::forUser($user)->allows('bulkUpdate', FinancialTransaction::class);
+            })
+            ->authorize('bulkUpdate')
+            ->modalHeading('Bulk Edit Transaksi Keuangan')
+            ->modalWidth('2xl')
+            ->modalSubmitActionLabel('Konfirmasi & Simpan')
+            ->modalCancelActionLabel('Batal')
+            ->deselectRecordsAfterCompletion()
+            ->steps([
+                Forms\Components\Wizard\Step::make('Pilih Perubahan')
+                    ->description('Pilih hanya field yang ingin diubah secara massal.')
+                    ->schema([
+                        Forms\Components\Placeholder::make('bulk_edit_header')
+                            ->hiddenLabel()
+                            ->content(function ($livewire) {
+                                $records = $livewire instanceof Tables\Contracts\HasTable
+                                    ? $livewire->getSelectedTableRecords()
+                                    : collect();
+
+                                $summary = app(FinancialTransactionBulkEditService::class)->buildSummary($records, []);
+
+                                return view('filament.resources.financial-transaction-resource.bulk-edit-header', [
+                                    'selectedCount' => $summary['selected_count'],
+                                    'ineligible' => $summary['ineligible'],
+                                ]);
+                            })
+                            ->columnSpanFull(),
+
+                        Forms\Components\Select::make('account_id')
+                            ->label('Akun')
+                            ->placeholder('Tidak berubah')
+                            ->options(fn (): array => FinancialAccount::query()
+                                ->active()
+                                ->orderBy('sort_order')
+                                ->orderBy('name')
+                                ->pluck('name', 'id')
+                                ->all())
+                            ->searchable()
+                            ->live()
+                            ->hint(fn (Get $get): ?string => filled($get('account_id')) ? 'Akan Diubah' : null)
+                            ->hintColor('warning')
+                            ->hintIcon(fn (Get $get): ?string => filled($get('account_id')) ? 'heroicon-m-pencil-square' : null)
+                            ->helperText('Kosongkan agar akun transaksi tidak berubah.'),
+
+                        Forms\Components\Select::make('transaction_type')
+                            ->label('Jenis Transaksi')
+                            ->placeholder('Tidak berubah')
+                            ->options(FinancialTransaction::TYPE_LABELS)
+                            ->live()
+                            ->afterStateUpdated(function (Set $set): void {
+                                $set('parent_category_id', null);
+                                $set('category_id', null);
+                            })
+                            ->hint(fn (Get $get): ?string => filled($get('transaction_type')) ? 'Akan Diubah' : null)
+                            ->hintColor('warning')
+                            ->hintIcon(fn (Get $get): ?string => filled($get('transaction_type')) ? 'heroicon-m-pencil-square' : null)
+                            ->helperText('Kosongkan agar jenis transaksi tidak berubah.'),
+
+                        Forms\Components\Select::make('parent_category_id')
+                            ->label('Kategori Utama')
+                            ->placeholder('Tidak berubah')
+                            ->options(fn (Get $get): array => app(FinancialTransactionBulkEditService::class)->parentCategoryOptions(
+                                filled($get('transaction_type')) ? (string) $get('transaction_type') : null
+                            ))
+                            ->searchable()
+                            ->live()
+                            ->afterStateUpdated(fn (Set $set) => $set('category_id', null))
+                            ->hint(fn (Get $get): ?string => filled($get('parent_category_id')) ? 'Akan Diubah' : null)
+                            ->hintColor('warning')
+                            ->hintIcon(fn (Get $get): ?string => filled($get('parent_category_id')) ? 'heroicon-m-pencil-square' : null)
+                            ->helperText('Mengubah kategori utama akan memvalidasi kesesuaian subkategori.'),
+
+                        Forms\Components\Select::make('category_id')
+                            ->label('Subkategori')
+                            ->placeholder('Tidak berubah')
+                            ->options(function (Get $get, $livewire): array {
+                                $records = $livewire instanceof Tables\Contracts\HasTable
+                                    ? $livewire->getSelectedTableRecords()
+                                    : collect();
+
+                                return app(FinancialTransactionBulkEditService::class)->subcategoryOptions(
+                                    filled($get('parent_category_id')) ? (int) $get('parent_category_id') : null,
+                                    filled($get('transaction_type')) ? (string) $get('transaction_type') : null,
+                                    $records
+                                );
+                            })
+                            ->disabled(function (Get $get, $livewire): bool {
+                                if (filled($get('parent_category_id'))) {
+                                    return false;
+                                }
+
+                                $records = $livewire instanceof Tables\Contracts\HasTable
+                                    ? $livewire->getSelectedTableRecords()
+                                    : collect();
+
+                                return app(FinancialTransactionBulkEditService::class)->commonParentCategoryId($records) === null;
+                            })
+                            ->searchable()
+                            ->live()
+                            ->hint(fn (Get $get): ?string => filled($get('category_id')) ? 'Akan Diubah' : null)
+                            ->hintColor('warning')
+                            ->hintIcon(fn (Get $get): ?string => filled($get('category_id')) ? 'heroicon-m-pencil-square' : null)
+                            ->helperText(function (Get $get, $livewire): string {
+                                if (filled($get('parent_category_id'))) {
+                                    return 'Menyesuaikan kategori utama yang dipilih.';
+                                }
+
+                                $records = $livewire instanceof Tables\Contracts\HasTable
+                                    ? $livewire->getSelectedTableRecords()
+                                    : collect();
+
+                                return app(FinancialTransactionBulkEditService::class)->commonParentCategoryId($records) !== null
+                                    ? 'Menyesuaikan kategori utama transaksi terpilih.'
+                                    : 'Pilih Kategori Utama terlebih dahulu agar opsi subkategori sesuai.';
+                            }),
+
+                        Forms\Components\Select::make('payment_status')
+                            ->label('Status Pembayaran')
+                            ->placeholder('Tidak berubah')
+                            ->options(FinancialTransaction::PAYMENT_STATUS_LABELS)
+                            ->live()
+                            ->hint(fn (Get $get): ?string => filled($get('payment_status')) ? 'Akan Diubah' : null)
+                            ->hintColor('warning')
+                            ->hintIcon(fn (Get $get): ?string => filled($get('payment_status')) ? 'heroicon-m-pencil-square' : null)
+                            ->helperText('Kosongkan agar status pembayaran tidak berubah.')
+                            ->columnSpanFull(),
+                    ])
+                    ->columns(2)
+                    ->afterValidation(function (Get $get, $livewire): void {
+                        $records = $livewire instanceof Tables\Contracts\HasTable
+                            ? $livewire->getSelectedTableRecords()
+                            : collect();
+
+                        $input = [
+                            'account_id' => $get('account_id'),
+                            'transaction_type' => $get('transaction_type'),
+                            'parent_category_id' => $get('parent_category_id'),
+                            'category_id' => $get('category_id'),
+                            'payment_status' => $get('payment_status'),
+                        ];
+
+                        $validation = app(FinancialTransactionBulkEditService::class)->validateBatch(
+                            $records,
+                            $input,
+                            Auth::user()
+                        );
+
+                        if ($validation['valid']) {
+                            return;
+                        }
+
+                        $message = $validation['message'] ?? 'Validasi Bulk Edit gagal.';
+                        $field = $validation['field'] ?? 'account_id';
+
+                        if (is_object($livewire) && method_exists($livewire, 'addError')) {
+                            $livewire->addError("mountedTableBulkActionData.{$field}", $message);
+                        }
+
+                        Notification::make()
+                            ->danger()
+                            ->title('Periksa Kembali Pilihan Perubahan')
+                            ->body($message)
+                            ->send();
+
+                        throw new Halt;
+                    }),
+
+                Forms\Components\Wizard\Step::make('Konfirmasi Perubahan')
+                    ->description('Tinjau ringkasan sebelum perubahan diterapkan ke database.')
+                    ->schema([
+                        Forms\Components\Placeholder::make('bulk_edit_summary')
+                            ->hiddenLabel()
+                            ->content(function (Get $get, $livewire) {
+                                $records = $livewire instanceof Tables\Contracts\HasTable
+                                    ? $livewire->getSelectedTableRecords()
+                                    : collect();
+
+                                $summary = app(FinancialTransactionBulkEditService::class)->buildSummary($records, [
+                                    'account_id' => $get('account_id'),
+                                    'transaction_type' => $get('transaction_type'),
+                                    'parent_category_id' => $get('parent_category_id'),
+                                    'category_id' => $get('category_id'),
+                                    'payment_status' => $get('payment_status'),
+                                ]);
+
+                                return view('filament.resources.financial-transaction-resource.bulk-edit-summary', [
+                                    'summary' => $summary,
+                                ]);
+                            })
+                            ->columnSpanFull(),
+                    ]),
+            ])
+            ->modifyWizardUsing(fn (Forms\Components\Wizard $wizard): Forms\Components\Wizard => $wizard
+                ->nextAction(fn (Forms\Components\Actions\Action $action) => $action->label('Tinjau Perubahan'))
+                ->previousAction(fn (Forms\Components\Actions\Action $action) => $action->label('Kembali')))
+            ->action(function (EloquentCollection $records, array $data, Tables\Actions\BulkAction $action, $livewire): void {
+                try {
+                    $result = app(FinancialTransactionBulkEditService::class)->apply(
+                        $records,
+                        $data,
+                        Auth::user()
+                    );
+                } catch (AuthorizationException $exception) {
+                    Notification::make()
+                        ->danger()
+                        ->title('Akses Ditolak')
+                        ->body($exception->getMessage())
+                        ->send();
+
+                    $action->halt(true);
+
+                    return;
+                } catch (BulkEditValidationException $exception) {
+                    $errorField = $exception->field() ?? 'account_id';
+                    if (is_object($livewire) && method_exists($livewire, 'addError')) {
+                        $livewire->addError("mountedTableBulkActionData.{$errorField}", $exception->getMessage());
+                    }
+
+                    Notification::make()
+                        ->danger()
+                        ->title('Bulk Edit Dibatalkan')
+                        ->body($exception->getMessage())
+                        ->persistent()
+                        ->send();
+
+                    $action->halt(true);
+
+                    return;
+                } catch (Throwable $exception) {
+                    report($exception);
+
+                    Notification::make()
+                        ->danger()
+                        ->title('Bulk Edit Gagal Disimpan')
+                        ->body('Terjadi kesalahan saat menyimpan perubahan. Seluruh transaksi dibatalkan secara atomik.')
+                        ->send();
+
+                    $action->halt(true);
+
+                    return;
+                }
+
+                $updatedCount = (int) ($result['updated_count'] ?? 0);
+                $unchangedCount = (int) ($result['unchanged_count'] ?? 0);
+
+                if ($updatedCount === 0) {
+                    Notification::make()
+                        ->info()
+                        ->title('Tidak Ada Perubahan Data')
+                        ->body("Seluruh {$unchangedCount} transaksi terpilih sudah memiliki nilai yang sama.")
+                        ->send();
+
+                    return;
+                }
+
+                $body = $unchangedCount > 0
+                    ? "{$updatedCount} transaksi berhasil diperbarui ({$unchangedCount} transaksi sudah sesuai)."
+                    : "{$updatedCount} transaksi berhasil diperbarui.";
+
+                Notification::make()
+                    ->success()
+                    ->title('Bulk Edit Berhasil')
+                    ->body($body)
+                    ->send();
+            });
     }
 
     public static function periodFilter(): Tables\Filters\Filter
