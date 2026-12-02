@@ -48,6 +48,7 @@ class ApprovalLog extends Model
             'REJECTED' => 'Ditolak (Rejected)',
             'APPROVAL_CANCELLED' => 'Approval Dibatalkan',
             'SHEETS_CORRECTED' => 'Koreksi Total Lembar',
+            'ALLOCATION_CORRECTED' => 'Koreksi dari Manajemen HPP',
             'EVENT_DETAIL_UPDATED' => 'Detail Event Diperbarui',
             default => $this->action,
         };
@@ -57,7 +58,7 @@ class ApprovalLog extends Model
     {
         return match ($this->action) {
             'DRAFT_CREATED', 'DRAFT_UPDATED' => 'gray',
-            'SUBMITTED', 'RESUBMITTED', 'SHEETS_CORRECTED' => 'warning',
+            'SUBMITTED', 'RESUBMITTED', 'SHEETS_CORRECTED', 'ALLOCATION_CORRECTED' => 'warning',
             'REVISION_REQUESTED', 'APPROVAL_CANCELLED' => 'danger',
             'APPROVED' => 'success',
             'REJECTED' => 'danger',

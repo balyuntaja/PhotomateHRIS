@@ -54,6 +54,10 @@ class ExpressEventRecap extends Model
             return 0;
         }
 
+        if ($report->has_audit_correction) {
+            return $report->totalSessionCount();
+        }
+
         $inputModeService = app(BranchInputModeService::class);
         if ($report->cabang && $inputModeService->usesManualSessionInput($report->cabang)) {
             return (int) ($report->wedding_total_sessions ?: $report->total_transactions ?: $report->total_sessions);
@@ -75,6 +79,10 @@ class ExpressEventRecap extends Model
         $report = $this->sessionReport;
         if (! $report) {
             return 0;
+        }
+
+        if ($report->has_audit_correction) {
+            return $report->totalSheetCount();
         }
 
         $inputModeService = app(BranchInputModeService::class);

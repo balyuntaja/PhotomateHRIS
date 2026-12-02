@@ -3,17 +3,23 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\SessionHistoryResource\Pages;
+use App\Livewire\SessionReportAuditCorrection;
 use App\Models\Karyawan;
 use App\Models\SessionReport;
 use App\Services\BranchBonusService;
+use App\Services\SessionAuditCorrectionService;
 use App\Services\SessionWorkflowService;
 use App\Utils\RupiahHelper;
 use Filament\Forms;
+use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class SessionHistoryResource extends Resource
@@ -268,6 +274,67 @@ class SessionHistoryResource extends Resource
                     ->modalContent(fn (SessionReport $record) => view('filament.resources.session-reports.review-modal', ['record' => $record]))
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Tutup'),
+
+                Tables\Actions\Action::make('edit_koreksi_audit')
+                    ->label('Edit Koreksi Audit')
+                    ->icon('heroicon-o-pencil-square')
+                    ->color('warning')
+                    ->authorize('correctAuditTotals')
+                    ->visible(fn (SessionReport $record): bool => Gate::allows('correctAuditTotals', $record))
+                    ->modalHeading(fn (SessionReport $record): string => 'Edit Koreksi Audit #' . $record->report_number)
+                    ->modalDescription('Khusus Super Admin: koreksi Total Sesi dan Total Lembar akan disinkronkan secara otomatis ke Manajemen HPP dan Inventory tanpa mengubah nominal pendapatan atau histori approval.')
+                    ->modalWidth('lg')
+                    ->modalSubmitActionLabel('Simpan Koreksi')
+                    ->fillForm(fn (SessionReport $record): array => SessionReportAuditCorrection::initialFormState($record))
+                    ->form(fn (): array => SessionReportAuditCorrection::formSchema())
+                    ->action(function (SessionReport $record, array $data, $livewire): void {
+                        /** @var Karyawan|null $user */
+                        $user = Auth::user();
+                        if (! $user instanceof Karyawan) {
+                            throw new AuthorizationException('Sesi pengguna tidak valid.');
+                        }
+
+                        try {
+                            $updated = app(SessionAuditCorrectionService::class)->correctTotals(
+                                $record,
+                                $user,
+                                (int) ($data['new_total_sessions'] ?? 0),
+                                (int) ($data['new_total_sheets'] ?? 0),
+                                (string) ($data['reason'] ?? ''),
+                            );
+
+                            Notification::make()
+                                ->title('Koreksi audit berhasil disimpan.')
+                                ->body(sprintf(
+                                    'Rekap %s diperbarui menjadi %d sesi dan %d lembar.',
+                                    $updated->report_number,
+                                    $updated->totalSessionCount(),
+                                    $updated->totalSheetCount(),
+                                ))
+                                ->success()
+                                ->send();
+
+                            $livewire->dispatch('session-report-updated');
+                        } catch (AuthorizationException $e) {
+                            Notification::make()
+                                ->title('Akses ditolak')
+                                ->body($e->getMessage())
+                                ->danger()
+                                ->send();
+                        } catch (ValidationException $e) {
+                            Notification::make()
+                                ->title('Data koreksi tidak valid')
+                                ->body(collect($e->errors())->flatten()->implode(' '))
+                                ->danger()
+                                ->send();
+                        } catch (\Throwable $e) {
+                            Notification::make()
+                                ->title('Gagal menyimpan koreksi audit')
+                                ->body($e->getMessage())
+                                ->danger()
+                                ->send();
+                        }
+                    }),
 
                 Tables\Actions\DeleteAction::make()
                     ->visible(fn () => (bool) Auth::user()?->isSuperAdmin()),

@@ -358,6 +358,8 @@
         @livewire('session-report-compensation-panel', ['reportId' => $report->id], key('session-report-compensation-' . $report->id))
     @endif
 
+    @livewire('session-report-audit-correction', ['reportId' => $report->id], key('session-report-audit-correction-' . $report->id))
+
     <!-- Evidence / Bukti Pendukung -->
     @php $evidenceItems = $report->evidence_items; @endphp
     @if(!empty($evidenceItems))
@@ -460,7 +462,7 @@
                     @php
                         $badgeClasses = match($log->action) {
                             'APPROVED' => 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
-                            'SUBMITTED', 'RESUBMITTED' => 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+                            'SUBMITTED', 'RESUBMITTED', 'SHEETS_CORRECTED', 'ALLOCATION_CORRECTED' => 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
                             'REVISION_REQUESTED', 'REJECTED' => 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300',
                             'DRAFT_UPDATED', 'EVENT_DETAIL_UPDATED' => 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300',
                             'DRAFT_CREATED' => 'bg-primary-100 text-primary-800 dark:bg-primary-950 dark:text-primary-300',

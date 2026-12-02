@@ -91,6 +91,7 @@ class SessionReport extends Model
         'bonus_amount',
         'validation_status',
         'needs_manual_sheet_verification',
+        'has_audit_correction',
         'validation_issues',
         'submitted_by',
         'submitted_at',
@@ -118,6 +119,7 @@ class SessionReport extends Model
         'grand_total_amount' => 'integer',
         'bonus_amount' => 'integer',
         'needs_manual_sheet_verification' => 'boolean',
+        'has_audit_correction' => 'boolean',
         'validation_issues' => 'array',
     ];
 
@@ -362,6 +364,13 @@ class SessionReport extends Model
     public function approvalLogs(): HasMany
     {
         return $this->hasMany(ApprovalLog::class, 'session_report_id')->orderBy('created_at', 'desc');
+    }
+
+    public function auditCorrections(): HasMany
+    {
+        return $this->hasMany(SessionReportAuditCorrection::class, 'session_report_id')
+            ->orderByDesc('corrected_at')
+            ->orderByDesc('id');
     }
 
     public function inventoryTransactions(): HasMany
@@ -828,6 +837,10 @@ class SessionReport extends Model
      */
     public function totalSessionCount(): int
     {
+        if ($this->has_audit_correction) {
+            return max(0, (int) ($this->total_transactions ?? 0));
+        }
+
         if ($this->usesManualSessionInput()) {
             return max(0, (int) ($this->wedding_total_sessions ?: $this->total_transactions ?: $this->total_sessions ?: 0));
         }
@@ -848,6 +861,10 @@ class SessionReport extends Model
      */
     public function totalSheetCount(): int
     {
+        if ($this->has_audit_correction) {
+            return max(0, (int) ($this->total_sessions ?? 0));
+        }
+
         if ($this->usesManualSessionInput()) {
             if ($this->wedding_total_sheets !== null && (int) $this->wedding_total_sheets > 0) {
                 return (int) $this->wedding_total_sheets;

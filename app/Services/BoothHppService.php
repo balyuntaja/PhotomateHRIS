@@ -11,6 +11,7 @@ use App\Models\SessionReport;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -124,6 +125,13 @@ class BoothHppService
      */
     public function extractSheetsAndSessions(SessionReport $report): array
     {
+        if ($report->has_audit_correction) {
+            return [
+                'sheets' => $report->totalSheetCount(),
+                'sessions' => $report->totalSessionCount(),
+            ];
+        }
+
         if ($report->cabang && $this->inputModeService->usesManualSessionInput($report->cabang)) {
             $sessions = (int) ($report->wedding_total_sessions ?: $report->total_transactions ?: $report->total_sessions);
             $sheets = (int) ($report->wedding_total_sheets ?: $report->total_sessions);
@@ -360,6 +368,85 @@ class BoothHppService
         }
 
         return $count;
+    }
+
+    /**
+     * Sinkronkan record BoothSessionHpp (Janus / Golio) saat dilakukan
+     * Koreksi Audit Total Sesi / Lembar di Riwayat Rekap Sesi.
+     */
+    public function syncReportFromAuditCorrection(
+        SessionReport $report,
+        int $oldSessions,
+        int $oldSheets,
+        Karyawan $actor,
+        string $reason
+    ): void {
+        if (! Schema::hasTable('booth_session_hpp')) {
+            return;
+        }
+
+        $records = BoothSessionHpp::query()
+            ->where('session_report_id', $report->id)
+            ->lockForUpdate()
+            ->get();
+
+        if ($records->isEmpty()) {
+            return;
+        }
+
+        $newSessions = $report->totalSessionCount();
+        $newSheets = $report->totalSheetCount();
+
+        foreach ($records as $hpp) {
+            $oldValues = [
+                'total_sessions' => (int) $hpp->total_sessions,
+                'total_sheets' => (int) $hpp->total_sheets,
+                'total_hpp' => (float) $hpp->total_hpp,
+                'reconciliation_status' => $hpp->reconciliation_status,
+            ];
+
+            if ($hpp->isPosted()) {
+                $hpp->reconciliation_status = BoothSessionHpp::RECON_MISMATCH;
+                $hpp->save();
+
+                $this->logAudit(
+                    $hpp,
+                    'audit_mismatch',
+                    $actor,
+                    "Koreksi audit pada rekap {$report->report_number} (sudah posted): Sesi {$oldSessions}->{$newSessions}, Lembar {$oldSheets}->{$newSheets}. Alasan: {$reason}",
+                    $oldValues,
+                    [
+                        'reconciliation_status' => BoothSessionHpp::RECON_MISMATCH,
+                        'report_sessions' => $newSessions,
+                        'report_sheets' => $newSheets,
+                    ]
+                );
+
+                continue;
+            }
+
+            $hpp->total_sessions = $newSessions;
+            $hpp->total_sheets = $newSheets;
+            if ($hpp->hpp_rate_per_sheet !== null) {
+                $hpp->total_hpp = round($newSheets * (float) $hpp->hpp_rate_per_sheet);
+            }
+            $hpp->reconciliation_status = BoothSessionHpp::RECON_BALANCED;
+            $hpp->save();
+
+            $this->logAudit(
+                $hpp,
+                'audit_synced',
+                $actor,
+                "Sinkronisasi koreksi audit rekap {$report->report_number}: Sesi {$oldSessions}->{$newSessions}, Lembar {$oldSheets}->{$newSheets}. Alasan: {$reason}",
+                $oldValues,
+                [
+                    'total_sessions' => (int) $hpp->total_sessions,
+                    'total_sheets' => (int) $hpp->total_sheets,
+                    'total_hpp' => (float) $hpp->total_hpp,
+                    'reconciliation_status' => BoothSessionHpp::RECON_BALANCED,
+                ]
+            );
+        }
     }
 
     /**

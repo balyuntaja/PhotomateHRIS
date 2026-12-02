@@ -45,11 +45,12 @@ class ExpressEventAuditLog extends Model
         string $action,
         ?array $oldData = null,
         ?array $newData = null,
-        ?string $notes = null
+        ?string $notes = null,
+        ?string $userId = null
     ): self {
         return static::create([
             'express_event_id' => $event->id,
-            'user_id' => auth()->check() ? auth()->id() : null,
+            'user_id' => $userId ?? (auth()->check() ? auth()->id() : null),
             'action' => $action,
             'old_data' => $oldData,
             'new_data' => $newData,

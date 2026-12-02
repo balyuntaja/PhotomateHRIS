@@ -84,6 +84,19 @@ class Karyawan extends Authenticable implements FilamentUser, HasName
   }
 
   /**
+   * Determine whether the employee strictly holds a Super Admin role
+   * (excluding standard Admin R01).
+   */
+  public function isStrictSuperAdmin(): bool
+  {
+    if ($this->hasAnyNormalizedRole(['super admin', 'super_admin', 'superadmin'])) {
+      return true;
+    }
+
+    return $this->hasRole(['Super Admin', 'super_admin', 'superadmin']);
+  }
+
+  /**
    * Check whether the employee has any normalized role name via direct role relation or Spatie roles.
    *
    * @param  array<int, string>  $allowedRoles

@@ -6,6 +6,7 @@ use App\Filament\Resources\ExpressEventResource\Pages;
 use App\Filament\Resources\ExpressEventResource\Widgets\ExpressEventStatsOverview;
 use App\Models\ExpressEvent;
 use App\Models\ExpressEventInvoice;
+use App\Models\Karyawan;
 use App\Models\SessionReport;
 use App\Services\ExpressEventAllocationService;
 use App\Utils\MonthHelper;
@@ -20,6 +21,8 @@ use Filament\Tables;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\HtmlString;
 
 class ExpressEventResource extends Resource
 {
@@ -496,6 +499,52 @@ class ExpressEventResource extends Resource
                                 return "{$report->report_number} · {$branchType} ({$dateStr})";
                             })
                             ->live()
+                            ->columnSpanFull(),
+
+                        Forms\Components\Placeholder::make('allocation_correction_notice')
+                            ->hiddenLabel()
+                            ->visible(fn (Get $get, ?ExpressEvent $record): bool => $record !== null
+                                && app(ExpressEventAllocationService::class)->hasSessionOrSheetCorrections(
+                                    $record,
+                                    is_array($get('allocations_data')) ? $get('allocations_data') : []
+                                ))
+                            ->content(function (): HtmlString {
+                                $user = Auth::user();
+                                $canCorrect = $user instanceof Karyawan && $user->isAdminOrSuperAdmin();
+
+                                if (! $canCorrect) {
+                                    return new HtmlString(
+                                        '<div class="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">'
+                                        . '<strong>Akses Terbatas:</strong> Hanya role <strong>Admin</strong> atau <strong>Super Admin</strong> yang dapat mengoreksi jumlah sesi/lembar pada alokasi rekap sesi sumber.'
+                                        . '</div>'
+                                    );
+                                }
+
+                                return new HtmlString(
+                                    '<div class="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">'
+                                    . '<strong>Koreksi Dua Arah Aktif:</strong> Perubahan jumlah sesi/lembar akan memperbarui data <strong>Rekap Sesi</strong> (Riwayat &amp; Detail), menyesuaikan stok <strong>Kertas Foto</strong> di Inventory, serta menghitung ulang HPP &amp; Laba Kotor tanpa mengubah atau menduplikasi transaksi keuangan.'
+                                    . '</div>'
+                                );
+                            })
+                            ->columnSpanFull(),
+
+                        Forms\Components\Textarea::make('correction_reason')
+                            ->label('Alasan Koreksi Alokasi')
+                            ->rows(2)
+                            ->minLength(3)
+                            ->maxLength(500)
+                            ->placeholder('Tuliskan alasan koreksi jumlah sesi/lembar sesuai kondisi aktual di lapangan (contoh: Koreksi aktual 19 sesi / 35 lembar)...')
+                            ->helperText('Wajib diisi saat mengubah jumlah sesi atau lembar pada alokasi rekap sesi yang sudah terhubung. Tercatat pada Audit Log Event Express dan Riwayat Rekap Sesi.')
+                            ->visible(fn (Get $get, ?ExpressEvent $record): bool => $record !== null
+                                && app(ExpressEventAllocationService::class)->hasSessionOrSheetCorrections(
+                                    $record,
+                                    is_array($get('allocations_data')) ? $get('allocations_data') : []
+                                ))
+                            ->required(fn (Get $get, ?ExpressEvent $record): bool => $record !== null
+                                && app(ExpressEventAllocationService::class)->hasSessionOrSheetCorrections(
+                                    $record,
+                                    is_array($get('allocations_data')) ? $get('allocations_data') : []
+                                ))
                             ->columnSpanFull(),
                     ]),
 

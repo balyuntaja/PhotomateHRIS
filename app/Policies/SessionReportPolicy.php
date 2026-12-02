@@ -142,6 +142,15 @@ class SessionReportPolicy
         return $user->isSuperAdmin() && $report->supportsEventDetail();
     }
 
+    /**
+     * Koreksi audit Total Sesi & Total Lembar pada Riwayat Rekap Sesi hanya untuk role Super Admin.
+     * Role Admin, Supervisor, Karyawan, dan lainnya secara tegas ditolak.
+     */
+    public function correctAuditTotals(Karyawan $user, SessionReport $report): bool
+    {
+        return $user->isStrictSuperAdmin();
+    }
+
     public function delete(Karyawan $user, SessionReport $report): bool
     {
         // Super Admin can delete any report regardless of status

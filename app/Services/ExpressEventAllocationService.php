@@ -2,16 +2,22 @@
 
 namespace App\Services;
 
+use App\Models\ApprovalLog;
 use App\Models\Cabang;
 use App\Models\ExpressEvent;
 use App\Models\ExpressEventAuditLog;
 use App\Models\ExpressEventRecap;
 use App\Models\ExpressEventRecapAllocation;
 use App\Models\Invoice;
+use App\Models\Karyawan;
 use App\Models\SessionReport;
 use App\Utils\RupiahHelper;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 class ExpressEventAllocationService
@@ -27,23 +33,28 @@ class ExpressEventAllocationService
      */
     public function getSourceTotals(SessionReport $report): array
     {
-        // 1. Sesi
-        if ($report->cabang && $this->branchInputModeService->usesManualSessionInput($report->cabang)) {
-            $sessions = (int) ($report->wedding_total_sessions ?: $report->total_transactions ?: $report->total_sessions);
-            $sheets = (int) ($report->wedding_total_sheets ?: $report->total_sessions);
+        if ($report->has_audit_correction) {
+            $sessions = $report->totalSessionCount();
+            $sheets = $report->totalSheetCount();
         } else {
-            $sessions = (int) $report->total_transactions;
-            if ($sessions === 0 && $report->relationLoaded('transactions') && $report->transactions->isNotEmpty()) {
-                $sessions = $report->transactions->count();
+            // 1. Sesi
+            if ($report->cabang && $this->branchInputModeService->usesManualSessionInput($report->cabang)) {
+                $sessions = (int) ($report->wedding_total_sessions ?: $report->total_transactions ?: $report->total_sessions);
+                $sheets = (int) ($report->wedding_total_sheets ?: $report->total_sessions);
+            } else {
+                $sessions = (int) $report->total_transactions;
+                if ($sessions === 0 && $report->relationLoaded('transactions') && $report->transactions->isNotEmpty()) {
+                    $sessions = $report->transactions->count();
+                }
+                $sheets = (int) $report->total_sessions;
+                if ($sheets === 0 && $report->relationLoaded('transactions') && $report->transactions->isNotEmpty()) {
+                    $sheets = (int) $report->transactions->sum('session_count');
+                }
             }
-            $sheets = (int) $report->total_sessions;
-            if ($sheets === 0 && $report->relationLoaded('transactions') && $report->transactions->isNotEmpty()) {
-                $sheets = (int) $report->transactions->sum('session_count');
-            }
-        }
 
-        $sessions = max(0, $sessions ?: (int) $report->total_sessions);
-        $sheets = max(0, $sheets ?: (int) $report->wedding_total_sheets);
+            $sessions = max(0, $sessions ?: (int) $report->total_sessions);
+            $sheets = max(0, $sheets ?: (int) $report->wedding_total_sheets);
+        }
 
         // Jika rekap memiliki relasi invoice (terutama Express Sewa), omzet bersumber dari total nilai invoice
         $isExpressSewa = str_contains(strtolower($report->cabang?->nama_cabang ?? ''), 'express sewa');
@@ -606,15 +617,62 @@ class ExpressEventAllocationService
     }
 
     /**
+     * Periksa apakah payload alokasi mengubah jumlah sesi atau lembar pada rekap
+     * yang sudah terhubung ke event ini (koreksi data sumber).
+     */
+    public function hasSessionOrSheetCorrections(ExpressEvent $event, array $allocationsData): bool
+    {
+        if (! $event->exists || $allocationsData === []) {
+            return false;
+        }
+
+        $existingByReportId = ExpressEventRecap::query()
+            ->where('express_event_id', $event->id)
+            ->with('allocations')
+            ->get()
+            ->keyBy('session_report_id');
+
+        foreach ($allocationsData as $item) {
+            $reportId = (int) ($item['session_report_id'] ?? 0);
+            if ($reportId <= 0) {
+                continue;
+            }
+
+            /** @var ExpressEventRecap|null $existingRecap */
+            $existingRecap = $existingByReportId->get($reportId);
+            $existingAllocation = $existingRecap?->allocations->sortByDesc('id')->first();
+            if (! $existingAllocation) {
+                continue;
+            }
+
+            $allocSessions = (int) ($item['allocated_sessions'] ?? 0);
+            $allocSheets = (int) ($item['allocated_sheets'] ?? 0);
+
+            if ($allocSessions !== (int) $existingAllocation->allocated_sessions
+                || $allocSheets !== (int) $existingAllocation->allocated_sheets) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Simpan alokasi rekap sesi untuk sebuah event secara transaksional dengan row locking.
+     * Perubahan jumlah sesi/lembar pada alokasi yang sudah terhubung melakukan
+     * sinkronisasi dua arah ke SessionReport, Inventory Kertas Foto, dan audit log.
      *
      * @param ExpressEvent $event
      * @param array<int, array{session_report_id: int, allocated_sessions: int, allocated_sheets: int, allocated_revenue: int, notes?: string|null}> $allocationsData
      * @return ExpressEvent
      */
-    public function syncAllocations(ExpressEvent $event, array $allocationsData): ExpressEvent
-    {
-        return DB::transaction(function () use ($event, $allocationsData) {
+    public function syncAllocations(
+        ExpressEvent $event,
+        array $allocationsData,
+        ?Karyawan $actor = null,
+        ?string $correctionReason = null
+    ): ExpressEvent {
+        return DB::transaction(function () use ($event, $allocationsData, $actor, $correctionReason) {
             // Lock event for update
             $lockedEvent = ExpressEvent::where('id', $event->id)->lockForUpdate()->firstOrFail();
 
@@ -622,15 +680,25 @@ class ExpressEventAllocationService
                 throw new RuntimeException('Event telah berstatus finalized dan tidak dapat diubah tanpa proses pembukaan kembali (reopen).');
             }
 
+            $effectiveActor = $actor ?? (Auth::user() instanceof Karyawan ? Auth::user() : null);
+            $trimmedReason = trim((string) ($correctionReason ?? ''));
+
             $oldSnapshot = [
                 'allocations' => $lockedEvent->allocations()->get()->toArray(),
                 'reconciliation_status' => $lockedEvent->reconciliation_status,
             ];
 
+            $existingEventRecaps = ExpressEventRecap::query()
+                ->where('express_event_id', $lockedEvent->id)
+                ->with('allocations')
+                ->get()
+                ->keyBy('session_report_id');
+
             $seenReportIds = [];
             $seenExplicitEventIds = [];
             $allRecapsComplete = true;
             $hasAnyAllocation = false;
+            $correctionLogs = [];
 
             // Track active recap IDs to delete removed ones
             $activeRecapIds = [];
@@ -692,6 +760,13 @@ class ExpressEventAllocationService
                     throw new RuntimeException("Nilai alokasi pada rekap {$report->report_number} tidak boleh bernilai negatif.");
                 }
 
+                /** @var ExpressEventRecap|null $existingRecap */
+                $existingRecap = $existingEventRecaps->get($reportId);
+                $existingAllocation = $existingRecap?->allocations->sortByDesc('id')->first();
+                $isSourceCorrection = $existingAllocation !== null
+                    && ($allocSessions !== (int) $existingAllocation->allocated_sessions
+                        || $allocSheets !== (int) $existingAllocation->allocated_sheets);
+
                 $source = $this->getSourceTotals($report);
                 $allocatedElsewhere = $this->getAllocatedTotals($report, $lockedEvent->id);
 
@@ -699,18 +774,126 @@ class ExpressEventAllocationService
                 $maxSheets = $source['sheets'] - $allocatedElsewhere['sheets'];
                 $maxRevenue = $source['revenue'] - $allocatedElsewhere['revenue'];
 
-                if ($allocSessions > $maxSessions) {
-                    throw new RuntimeException("Alokasi sesi ({$allocSessions}) pada rekap {$report->report_number} melebihi sisa yang tersedia ({$maxSessions} dari total {$source['sessions']}).");
-                }
-
-                if ($allocSheets > $maxSheets) {
-                    throw new RuntimeException("Alokasi lembar ({$allocSheets}) pada rekap {$report->report_number} melebihi sisa yang tersedia ({$maxSheets} dari total {$source['sheets']}).");
-                }
-
                 $usesLinkedInvoiceRevenue = $lockedEvent->requiresInvoice() && $lockedEvent->hasLinkedInvoices();
 
-                if (! $usesLinkedInvoiceRevenue && $allocRevenue > $maxRevenue) {
-                    throw new RuntimeException("Alokasi omzet (Rp " . number_format($allocRevenue, 0, ',', '.') . ") pada rekap {$report->report_number} melebihi sisa yang tersedia (Rp " . number_format($maxRevenue, 0, ',', '.') . " dari total Rp " . number_format($source['revenue'], 0, ',', '.') . ").");
+                if ($isSourceCorrection) {
+                    if (! $effectiveActor instanceof Karyawan || ! $effectiveActor->isAdminOrSuperAdmin()) {
+                        throw new AuthorizationException('Hanya Admin atau Super Admin yang dapat melakukan koreksi jumlah sesi atau lembar pada rekap sumber.');
+                    }
+
+                    if (mb_strlen($trimmedReason) < 3) {
+                        throw ValidationException::withMessages([
+                            'data.correction_reason' => 'Alasan koreksi wajib diisi (minimal 3 karakter) ketika mengubah jumlah sesi atau lembar pada alokasi rekap yang sudah terhubung.',
+                        ]);
+                    }
+
+                    if ($allocSessions < 1 || $allocSheets < 1) {
+                        throw new RuntimeException("Koreksi alokasi pada rekap {$report->report_number} minimal harus memiliki 1 sesi dan 1 lembar.");
+                    }
+
+                    if ($allocatedElsewhere['sessions'] > 0 || $allocatedElsewhere['sheets'] > 0) {
+                        throw new RuntimeException("Rekap {$report->report_number} memiliki alokasi di Event HPP lain sehingga koreksi dua arah tidak dapat dijalankan.");
+                    }
+
+                    if (! $usesLinkedInvoiceRevenue && $allocRevenue > $maxRevenue) {
+                        throw new RuntimeException("Alokasi omzet (Rp " . number_format($allocRevenue, 0, ',', '.') . ") pada rekap {$report->report_number} melebihi sisa yang tersedia (Rp " . number_format($maxRevenue, 0, ',', '.') . " dari total Rp " . number_format($source['revenue'], 0, ',', '.') . ").");
+                    }
+
+                    $beforeReportSessions = $report->totalSessionCount();
+                    $beforeReportSheets = $report->totalSheetCount();
+                    $beforeAllocSessions = (int) $existingAllocation->allocated_sessions;
+                    $beforeAllocSheets = (int) $existingAllocation->allocated_sheets;
+
+                    // Sinkronisasi dua arah: perbarui jumlah sesi & lembar pada SessionReport
+                    // tanpa mengubah nilai omzet tunai/QRIS/grand total atau nominal transaksi keuangan.
+                    $report->allowAuthorizedApprovedMutation(true);
+                    $report->total_transactions = $allocSessions;
+                    $report->total_sessions = $allocSheets;
+                    if ($report->usesManualSessionInput()) {
+                        $report->wedding_total_sessions = $allocSessions;
+                        $report->wedding_total_sheets = $allocSheets;
+                    }
+                    $report->saveQuietly();
+                    $report->allowAuthorizedApprovedMutation(false);
+
+                    app(BranchBonusService::class)->syncDailyBonusAmounts($report);
+
+                    $inventoryContext = "koreksi alokasi Manajemen HPP ({$lockedEvent->event_name}): {$trimmedReason}";
+                    app(SessionReportInventoryService::class)->adjustExistingLinkedReportDelta(
+                        $report,
+                        $effectiveActor,
+                        $inventoryContext
+                    );
+
+                    $actorName = $effectiveActor->nama_lengkap ?? 'Admin';
+                    $correctedAt = now();
+                    $timestampLabel = $correctedAt->translatedFormat('d F Y H:i');
+
+                    $changeDescriptions = [];
+                    if ($beforeReportSessions !== $allocSessions) {
+                        $changeDescriptions[] = "Total sesi {$beforeReportSessions} -> {$allocSessions}";
+                    }
+                    if ($beforeReportSheets !== $allocSheets) {
+                        $changeDescriptions[] = "Total lembar {$beforeReportSheets} -> {$allocSheets}";
+                    }
+                    if ($changeDescriptions === []) {
+                        if ($beforeAllocSessions !== $allocSessions) {
+                            $changeDescriptions[] = "Alokasi sesi {$beforeAllocSessions} -> {$allocSessions}";
+                        }
+                        if ($beforeAllocSheets !== $allocSheets) {
+                            $changeDescriptions[] = "Alokasi lembar {$beforeAllocSheets} -> {$allocSheets}";
+                        }
+                    }
+
+                    $changeDescription = implode('; ', $changeDescriptions);
+                    $approvalNote = "Koreksi dari Manajemen HPP ({$lockedEvent->event_name}) — {$report->report_number}: "
+                        . $changeDescription
+                        . ". Oleh {$actorName} ({$timestampLabel}). Alasan: {$trimmedReason}";
+
+                    ApprovalLog::create([
+                        'session_report_id' => $report->id,
+                        'user_id' => $effectiveActor->karyawan_id,
+                        'action' => 'ALLOCATION_CORRECTED',
+                        'note' => $approvalNote,
+                        'created_at' => $correctedAt,
+                    ]);
+
+                    $correctionLogs[] = [
+                        'session_report_id' => $report->id,
+                        'report_number' => $report->report_number,
+                        'before' => [
+                            'report_sessions' => $beforeReportSessions,
+                            'report_sheets' => $beforeReportSheets,
+                            'allocated_sessions' => $beforeAllocSessions,
+                            'allocated_sheets' => $beforeAllocSheets,
+                        ],
+                        'after' => [
+                            'report_sessions' => $allocSessions,
+                            'report_sheets' => $allocSheets,
+                            'allocated_sessions' => $allocSessions,
+                            'allocated_sheets' => $allocSheets,
+                        ],
+                        'summary' => $approvalNote,
+                    ];
+
+                    $report->refresh();
+                    $report->loadMissing(['cabang', 'transactions']);
+                    $source = $this->getSourceTotals($report);
+                    $maxSessions = $source['sessions'] - $allocatedElsewhere['sessions'];
+                    $maxSheets = $source['sheets'] - $allocatedElsewhere['sheets'];
+                    $maxRevenue = $source['revenue'] - $allocatedElsewhere['revenue'];
+                } else {
+                    if ($allocSessions > $maxSessions) {
+                        throw new RuntimeException("Alokasi sesi ({$allocSessions}) pada rekap {$report->report_number} melebihi sisa yang tersedia ({$maxSessions} dari total {$source['sessions']}).");
+                    }
+
+                    if ($allocSheets > $maxSheets) {
+                        throw new RuntimeException("Alokasi lembar ({$allocSheets}) pada rekap {$report->report_number} melebihi sisa yang tersedia ({$maxSheets} dari total {$source['sheets']}).");
+                    }
+
+                    if (! $usesLinkedInvoiceRevenue && $allocRevenue > $maxRevenue) {
+                        throw new RuntimeException("Alokasi omzet (Rp " . number_format($allocRevenue, 0, ',', '.') . ") pada rekap {$report->report_number} melebihi sisa yang tersedia (Rp " . number_format($maxRevenue, 0, ',', '.') . " dari total Rp " . number_format($source['revenue'], 0, ',', '.') . ").");
+                    }
                 }
 
                 if ($allocSessions > 0 || $allocSheets > 0 || $allocRevenue > 0) {
@@ -764,8 +947,14 @@ class ExpressEventAllocationService
             // If previously confirmed and recalculation is required
             $newHppStatus = $lockedEvent->hpp_status;
             if ($lockedEvent->hpp_status === ExpressEvent::HPP_CONFIRMED) {
-                // If allocations changed on a confirmed event, mark needs_review or recalculate
-                $newReconStatus = ExpressEvent::RECON_NEEDS_REVIEW;
+                if ($correctionLogs !== []) {
+                    // Koreksi dua arah telah menyelaraskan rekap sumber & event; HPP siap direview/konfirmasi ulang
+                    $newHppStatus = $lockedEvent->hpp_rate_per_sheet !== null
+                        ? ExpressEvent::HPP_CALCULATED
+                        : ExpressEvent::HPP_DRAFT;
+                } else {
+                    $newReconStatus = ExpressEvent::RECON_NEEDS_REVIEW;
+                }
             }
 
             $eventUpdatePayload = [
@@ -775,7 +964,7 @@ class ExpressEventAllocationService
             ];
 
             $uniqueExplicitEventIds = array_values(array_unique($seenExplicitEventIds));
-            if (count($uniqueExplicitEventIds) === 1 && \Illuminate\Support\Facades\Schema::hasColumn('express_events', 'event_id')) {
+            if (count($uniqueExplicitEventIds) === 1 && Schema::hasColumn('express_events', 'event_id')) {
                 $eventUpdatePayload['event_id'] = $uniqueExplicitEventIds[0];
                 $eventUpdatePayload['operational_identity_key'] = 'event:' . $uniqueExplicitEventIds[0];
             }
@@ -804,16 +993,42 @@ class ExpressEventAllocationService
             }
 
             // Audit log
-            ExpressEventAuditLog::record(
-                $lockedEvent,
-                'ALLOCATED',
-                $oldSnapshot,
-                [
-                    'allocations' => $lockedEvent->allocations()->get()->toArray(),
-                    'reconciliation_status' => $newReconStatus,
-                ],
-                'Alokasi rekap sesi diperbarui'
-            );
+            if ($correctionLogs !== []) {
+                $beforeCorrections = array_map(fn (array $log): array => [
+                    'session_report_id' => $log['session_report_id'],
+                    'report_number' => $log['report_number'],
+                    'before' => $log['before'],
+                ], $correctionLogs);
+
+                ExpressEventAuditLog::record(
+                    $lockedEvent,
+                    'ALLOCATION_CORRECTED',
+                    array_merge($oldSnapshot, ['corrections' => $beforeCorrections]),
+                    [
+                        'allocations' => $lockedEvent->allocations()->get()->toArray(),
+                        'reconciliation_status' => $newReconStatus,
+                        'corrections' => $correctionLogs,
+                        'corrected_by_id' => $effectiveActor?->karyawan_id,
+                        'corrected_by_name' => $effectiveActor?->nama_lengkap,
+                        'corrected_at' => now()->toIso8601String(),
+                        'reason' => $trimmedReason,
+                    ],
+                    implode(' | ', array_column($correctionLogs, 'summary')),
+                    $effectiveActor?->karyawan_id
+                );
+            } else {
+                ExpressEventAuditLog::record(
+                    $lockedEvent,
+                    'ALLOCATED',
+                    $oldSnapshot,
+                    [
+                        'allocations' => $lockedEvent->allocations()->get()->toArray(),
+                        'reconciliation_status' => $newReconStatus,
+                    ],
+                    'Alokasi rekap sesi diperbarui',
+                    $effectiveActor?->karyawan_id
+                );
+            }
 
             return $lockedEvent->fresh(['recaps.allocations', 'recaps.sessionReport']);
         });

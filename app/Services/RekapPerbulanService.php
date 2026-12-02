@@ -194,7 +194,10 @@ class RekapPerbulanService
                 $stats[$booth] = ['lembar' => 0, 'sesi' => 0];
             }
 
-            if ($report->cabang && $inputModeService->usesManualSessionInput($report->cabang)) {
+            if ($report->has_audit_correction) {
+                $sesi = $report->totalSessionCount();
+                $lembar = $report->totalSheetCount();
+            } elseif ($report->cabang && $inputModeService->usesManualSessionInput($report->cabang)) {
                 $sesi = (int) ($report->wedding_total_sessions ?: $report->total_transactions ?: $report->total_sessions);
                 $lembar = (int) ($report->wedding_total_sheets ?: $report->total_sessions);
             } else {

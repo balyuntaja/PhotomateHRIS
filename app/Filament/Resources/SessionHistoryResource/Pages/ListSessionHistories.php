@@ -77,7 +77,7 @@ class ListSessionHistories extends ListRecords
                             $bonusPerCrew = ($bonusAmount > 0 && $crewCount > 0) ? (int) round($bonusAmount / $crewCount) : 0;
 
                             $transactions = $report->transactions;
-                            if ($report->usesManualSessionInput()) {
+                            if ($report->usesManualSessionInput() || $report->has_audit_correction) {
                                 // Cabang mode manual: tanpa detail transaksi, Jumlah Sesi & Lembar diinput manual
                                 fputcsv($handle, [
                                     $report->report_date ? $report->report_date->format('Y-m-d') : '-',

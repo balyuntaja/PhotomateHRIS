@@ -164,7 +164,9 @@ class Dashboard extends BaseDashboard
         $totalSessions = 0;
 
         foreach ($approvedReports as $report) {
-            if ($report->cabang && $inputModeService->usesManualSessionInput($report->cabang)) {
+            if ($report->has_audit_correction) {
+                $totalSessions += $report->totalSessionCount();
+            } elseif ($report->cabang && $inputModeService->usesManualSessionInput($report->cabang)) {
                 $totalSessions += (int) ($report->wedding_total_sessions ?: $report->total_transactions ?: $report->total_sessions);
             } else {
                 $detailSessionSum = (int) $report->transactions()->sum('session_count');

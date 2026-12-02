@@ -369,6 +369,140 @@ class ExpressEventSyncService
     }
 
     /**
+     * Sinkronkan alokasi & perhitungan HPP pada Event Express yang sudah terhubung
+     * saat dilakukan Koreksi Audit Total Sesi / Lembar di Riwayat Rekap Sesi.
+     * Tidak membuat alokasi baru, tidak menggandakan relasi event, dan tidak mengubah nominal omzet.
+     */
+    public function syncEventsFromAuditCorrection(
+        SessionReport $report,
+        int $oldSessions,
+        int $oldSheets,
+        Karyawan $actor,
+        string $reason
+    ): void {
+        if (! Schema::hasTable('express_events') || ! Schema::hasTable('express_event_recaps')) {
+            return;
+        }
+
+        $eventIds = ExpressEventRecap::query()
+            ->where('session_report_id', $report->id)
+            ->where('status', ExpressEventRecap::STATUS_ACTIVE)
+            ->pluck('express_event_id')
+            ->unique()
+            ->all();
+
+        if ($eventIds === []) {
+            return;
+        }
+
+        $newSessions = $report->totalSessionCount();
+        $newSheets = $report->totalSheetCount();
+
+        foreach ($eventIds as $eventId) {
+            DB::transaction(function () use ($eventId, $report, $oldSessions, $oldSheets, $newSessions, $newSheets, $actor, $reason): void {
+                /** @var ExpressEvent|null $lockedEvent */
+                $lockedEvent = ExpressEvent::where('id', $eventId)->lockForUpdate()->first();
+                if (! $lockedEvent || $lockedEvent->isFinalized()) {
+                    return;
+                }
+
+                $link = ExpressEventRecap::query()
+                    ->where('express_event_id', $lockedEvent->id)
+                    ->where('session_report_id', $report->id)
+                    ->where('status', ExpressEventRecap::STATUS_ACTIVE)
+                    ->with('allocations')
+                    ->first();
+
+                if (! $link) {
+                    return;
+                }
+
+                $alloc = $link->latestAllocation;
+                if (! $alloc) {
+                    return;
+                }
+
+                $oldAllocSessions = (int) $alloc->allocated_sessions;
+                $oldAllocSheets = (int) $alloc->allocated_sheets;
+
+                // Perbarui alokasi sesi & lembar mengikuti rekap sumber tanpa menggandakan relasi atau mengubah omzet
+                $alloc->update([
+                    'allocated_sessions' => $newSessions,
+                    'allocated_sheets' => $newSheets,
+                ]);
+
+                $lockedEvent->unsetRelation('recaps');
+                $lockedEvent->load(['recaps.sessionReport.cabang', 'recaps.latestAllocation']);
+
+                if ($lockedEvent->isPosted()) {
+                    $lockedEvent->update(['reconciliation_status' => ExpressEvent::RECON_NEEDS_REVIEW]);
+                } else {
+                    $hasPartial = false;
+                    foreach ($lockedEvent->recaps as $recap) {
+                        if ($recap->status !== ExpressEventRecap::STATUS_ACTIVE || ! $recap->sessionReport) {
+                            continue;
+                        }
+                        $source = $this->allocationService->getSourceTotals($recap->sessionReport);
+                        $recAlloc = $recap->latestAllocation;
+                        if (! $recAlloc || (int) $recAlloc->allocated_sheets < $source['sheets']) {
+                            $hasPartial = true;
+                            break;
+                        }
+                    }
+
+                    $lockedEvent->update([
+                        'reconciliation_status' => $hasPartial
+                            ? ExpressEvent::RECON_PARTIAL
+                            : ExpressEvent::RECON_FULLY_ALLOCATED,
+                    ]);
+                }
+
+                $lockedEvent->unsetRelation('latestHpp');
+                $lockedEvent->load('latestHpp');
+                if ($lockedEvent->latestHpp && ! $lockedEvent->isPosted() && $lockedEvent->hpp_rate_per_sheet !== null) {
+                    $preview = app(ExpressEventHppService::class)->calculatePreview($lockedEvent);
+                    $lockedEvent->latestHpp->update([
+                        'total_sessions' => $preview['total_sessions'],
+                        'total_sheets' => $preview['total_sheets'],
+                        'total_revenue' => $preview['total_revenue'],
+                        'total_hpp' => $preview['total_hpp'],
+                        'gross_profit' => $preview['gross_profit'],
+                        'calculated_at' => now(),
+                    ]);
+                }
+
+                ExpressEventAuditLog::record(
+                    $lockedEvent,
+                    'AUDIT_SYNCED',
+                    [
+                        'session_report_id' => $report->id,
+                        'report_number' => $report->report_number,
+                        'allocated_sessions' => $oldAllocSessions,
+                        'allocated_sheets' => $oldAllocSheets,
+                    ],
+                    [
+                        'session_report_id' => $report->id,
+                        'report_number' => $report->report_number,
+                        'allocated_sessions' => $newSessions,
+                        'allocated_sheets' => $newSheets,
+                        'reason' => $reason,
+                    ],
+                    sprintf(
+                        'Sinkronisasi koreksi audit %s (Sesi %d -> %d, Lembar %d -> %d). Alasan: %s',
+                        $report->report_number,
+                        $oldSessions,
+                        $newSessions,
+                        $oldSheets,
+                        $newSheets,
+                        $reason
+                    ),
+                    $actor->karyawan_id
+                );
+            });
+        }
+    }
+
+    /**
      * Hitung ulang start_date dan end_date dari seluruh rekap sesi APPROVED yang aktif pada event.
      */
     public function recalculateEventDatesAndMetadata(
