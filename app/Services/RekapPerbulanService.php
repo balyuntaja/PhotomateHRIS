@@ -54,8 +54,13 @@ class RekapPerbulanService
         $monthName = MonthHelper::getMonthName($month);
         $periodLabel = MonthHelper::formatPeriod($month, $year);
 
-        // 1. Data Pendapatan Booth per Cabang
-        $incomeData = $this->getBoothIncome($start, $end);
+        // 1. Data Pendapatan per Booth untuk periode terpilih (konsisten dengan grafik tren 6 bulan)
+        $monthlyBoothIncomes = $this->getUnifiedBoothIncomeByMonth($start, $end);
+        $incomeData = $monthlyBoothIncomes[$start->format('Y-m')] ?? [
+            self::BOOTH_JANUS => 0,
+            self::BOOTH_GOLIO => 0,
+            self::BOOTH_EXPRESS => 0,
+        ];
 
         // 2. Data Lembar & Sesi dari Rekap Sesi Approved
         $sessionStats = $this->getSessionStats($start, $end);
@@ -65,6 +70,7 @@ class RekapPerbulanService
 
         // 3b. Data Event Express & Alokasi HPP Periode Ini
         $expressEventsData = $this->getExpressEventsData($start, $end);
+        $expressEventsData['unified_income'] = (int) ($incomeData[self::BOOTH_EXPRESS] ?? 0);
 
         // 3c. Data HPP Booth Janus & Golio Periode Ini
         $janusHppData = $this->getBoothHppData(self::BOOTH_JANUS, $start, $end);
@@ -110,12 +116,17 @@ class RekapPerbulanService
     }
 
     /**
-     * Petakan nama cabang dan nama akun keuangan ke salah satu booth utama: Janus, Golio, Express, atau lainnya.
+     * Petakan nama cabang, nama akun keuangan, subkategori, atau source_type ke booth utama: Janus, Golio, Express, atau lainnya.
      */
-    public function resolveBoothName(?string $cabangName, ?string $accountName = null): string
-    {
+    public function resolveBoothName(
+        ?string $cabangName,
+        ?string $accountName = null,
+        ?string $categoryName = null,
+        ?string $sourceType = null
+    ): string {
         $cabangLower = strtolower(trim((string) $cabangName));
         $accountLower = strtolower(trim((string) $accountName));
+        $categoryLower = strtolower(trim((string) $categoryName));
 
         if (str_contains($cabangLower, 'janus') || str_contains($accountLower, 'janus')) {
             return self::BOOTH_JANUS;
@@ -129,27 +140,48 @@ class RekapPerbulanService
             return self::BOOTH_EXPRESS;
         }
 
+        if (
+            $categoryLower === strtolower(SessionCompensationFinancialService::CATEGORY_NAME)
+            || $sourceType === SessionCompensationFinancialService::SOURCE
+        ) {
+            return self::BOOTH_EXPRESS;
+        }
+
         return filled($cabangName) ? trim((string) $cabangName) : 'Lain-lain';
     }
 
     /**
-     * Ambil pendapatan booth untuk setiap cabang dalam rentang tanggal.
+     * Ambil query baris transaksi pemasukan tercatat per cabang/akun/subkategori dalam rentang tanggal.
+     */
+    protected function queryIncomeRowsByDateRange(Carbon $start, Carbon $end): Collection
+    {
+        return FinancialTransaction::query()
+            ->boothIncome()
+            ->whereBetween('financial_transactions.transaction_date', [$start->toDateString(), $end->toDateString()])
+            ->leftJoin('cabang', 'cabang.cabang_id', '=', 'financial_transactions.cabang_id')
+            ->leftJoin('financial_accounts', 'financial_accounts.id', '=', 'financial_transactions.account_id')
+            ->leftJoin('financial_categories', 'financial_categories.id', '=', 'financial_transactions.category_id')
+            ->select([
+                'financial_transactions.amount',
+                'financial_transactions.transaction_date',
+                'financial_transactions.source_type',
+                'financial_transactions.source_id',
+                'cabang.nama_cabang as branch_name',
+                'financial_accounts.name as account_name',
+                'financial_categories.name as category_name',
+            ])
+            ->get();
+    }
+
+    /**
+     * Ambil pendapatan tercatat (FinancialTransaction) untuk setiap booth dalam rentang tanggal.
+     * Mencakup Pendapatan Booth, Pendapatan Ganti Rugi, Pelunasan Invoice, dan pemasukan terkait lainnya.
      *
      * @return array<string, int>
      */
     public function getBoothIncome(Carbon $start, Carbon $end): array
     {
-        $rows = FinancialTransaction::query()
-            ->boothIncome()
-            ->whereBetween('financial_transactions.transaction_date', [$start->toDateString(), $end->toDateString()])
-            ->leftJoin('cabang', 'cabang.cabang_id', '=', 'financial_transactions.cabang_id')
-            ->leftJoin('financial_accounts', 'financial_accounts.id', '=', 'financial_transactions.account_id')
-            ->selectRaw('
-                financial_transactions.amount,
-                cabang.nama_cabang as branch_name,
-                financial_accounts.name as account_name
-            ')
-            ->get();
+        $rows = $this->queryIncomeRowsByDateRange($start, $end);
 
         $incomes = [
             self::BOOTH_JANUS => 0,
@@ -158,11 +190,171 @@ class RekapPerbulanService
         ];
 
         foreach ($rows as $row) {
-            $booth = $this->resolveBoothName($row->branch_name, $row->account_name);
+            $booth = $this->resolveBoothName(
+                $row->branch_name,
+                $row->account_name,
+                $row->category_name,
+                $row->source_type
+            );
             $incomes[$booth] = ($incomes[$booth] ?? 0) + (int) $row->amount;
         }
 
         return $incomes;
+    }
+
+    /**
+     * Agregasi pendapatan bulanan 3 booth yang konsisten antara Komposisi Pendapatan 3 Booth
+     * dan Grafik Tren Pendapatan 3 Booth Dibandingkan tanpa duplikasi antara
+     * FinancialTransaction (termasuk Pendapatan Ganti Rugi) dan alokasi ExpressEvent.
+     *
+     * @return array<string, array<string, int>> Map ['Y-m' => ['Janus' => int, 'Golio' => int, 'Express' => int]]
+     */
+    public function getUnifiedBoothIncomeByMonth(Carbon $start, Carbon $end): array
+    {
+        $monthIncomes = [];
+        $cursor = $start->copy()->startOfMonth();
+        $endMonth = $end->copy()->startOfMonth();
+
+        while ($cursor->lte($endMonth)) {
+            $monthIncomes[$cursor->format('Y-m')] = [
+                self::BOOTH_JANUS => 0,
+                self::BOOTH_GOLIO => 0,
+                self::BOOTH_EXPRESS => 0,
+            ];
+            $cursor->addMonthNoOverflow();
+        }
+
+        $txRows = $this->queryIncomeRowsByDateRange($start, $end);
+
+        /** @var array<string, array<int, int>> $expressReportTxByMonth */
+        $expressReportTxByMonth = [];
+        /** @var array<string, array<int, array{invoice_id: ?int, amount: int}>> $expressInvoiceTxsByMonth */
+        $expressInvoiceTxsByMonth = [];
+
+        foreach ($txRows as $row) {
+            $ym = $row->transaction_date ? Carbon::parse($row->transaction_date)->format('Y-m') : null;
+            if (! $ym || ! isset($monthIncomes[$ym])) {
+                continue;
+            }
+
+            $amount = (int) $row->amount;
+            $booth = $this->resolveBoothName(
+                $row->branch_name,
+                $row->account_name,
+                $row->category_name,
+                $row->source_type
+            );
+
+            if ($booth !== self::BOOTH_EXPRESS) {
+                if (isset($monthIncomes[$ym][$booth])) {
+                    $monthIncomes[$ym][$booth] += $amount;
+                }
+
+                continue;
+            }
+
+            if ($row->source_type === SessionReportFinancialService::SOURCE && filled($row->source_id)) {
+                if (preg_match('/^(\d+)/', (string) $row->source_id, $matches)) {
+                    $reportId = (int) $matches[1];
+                    $expressReportTxByMonth[$ym][$reportId] = ($expressReportTxByMonth[$ym][$reportId] ?? 0) + $amount;
+
+                    continue;
+                }
+            }
+
+            if ($row->source_type === InvoiceFinancialService::SOURCE && filled($row->source_id) && ctype_digit((string) $row->source_id)) {
+                $expressInvoiceTxsByMonth[$ym][] = [
+                    'invoice_id' => (int) $row->source_id,
+                    'amount' => $amount,
+                ];
+
+                continue;
+            }
+
+            // Mencakup Pendapatan Ganti Rugi (manual maupun session_compensation_payment) & pemasukan Express lain
+            $monthIncomes[$ym][self::BOOTH_EXPRESS] += $amount;
+        }
+
+        /** @var array<string, array<int, int>> $allocatedReportRevByMonth */
+        $allocatedReportRevByMonth = [];
+        $allocatedEventIdsWithRevenue = [];
+        $allocatedReportIdsWithRevenue = [];
+
+        if (Schema::hasTable('express_event_recap_allocations')) {
+            $allocations = DB::table('express_event_recap_allocations')
+                ->join('express_event_recaps', 'express_event_recaps.id', '=', 'express_event_recap_allocations.express_event_recap_id')
+                ->join('express_events', 'express_events.id', '=', 'express_event_recaps.express_event_id')
+                ->join('session_reports', 'session_reports.id', '=', 'express_event_recaps.session_report_id')
+                ->whereNull('express_events.deleted_at')
+                ->whereBetween('session_reports.report_date', [$start->toDateString(), $end->toDateString()])
+                ->select([
+                    'express_events.id as event_id',
+                    'express_event_recaps.session_report_id',
+                    'express_event_recap_allocations.allocated_revenue',
+                    'session_reports.report_date',
+                    'session_reports.invoice_id as report_invoice_id',
+                ])
+                ->get();
+
+            foreach ($allocations as $alloc) {
+                $ym = $alloc->report_date ? Carbon::parse($alloc->report_date)->format('Y-m') : null;
+                if (! $ym || ! isset($monthIncomes[$ym])) {
+                    continue;
+                }
+
+                $reportId = (int) $alloc->session_report_id;
+                $rev = (int) $alloc->allocated_revenue;
+
+                $allocatedReportRevByMonth[$ym][$reportId] = ($allocatedReportRevByMonth[$ym][$reportId] ?? 0) + $rev;
+
+                if ($rev > 0) {
+                    $allocatedEventIdsWithRevenue[(int) $alloc->event_id] = true;
+                    $allocatedReportIdsWithRevenue[$reportId] = (int) ($alloc->report_invoice_id ?? 0);
+                }
+            }
+        }
+
+        $coveredInvoiceIds = [];
+        if ($allocatedEventIdsWithRevenue !== [] && Schema::hasTable('express_event_invoices')) {
+            $coveredInvoiceIds = DB::table('express_event_invoices')
+                ->whereIn('express_event_id', array_keys($allocatedEventIdsWithRevenue))
+                ->pluck('invoice_id')
+                ->map(fn ($id): int => (int) $id)
+                ->flip()
+                ->all();
+        }
+        foreach ($allocatedReportIdsWithRevenue as $legacyInvoiceId) {
+            if ($legacyInvoiceId > 0) {
+                $coveredInvoiceIds[$legacyInvoiceId] = true;
+            }
+        }
+
+        foreach (array_keys($monthIncomes) as $ym) {
+            $hasAllocatedEventsInMonth = ! empty($allocatedReportRevByMonth[$ym]);
+            $reportIds = array_values(array_unique(array_merge(
+                array_keys($expressReportTxByMonth[$ym] ?? []),
+                array_keys($allocatedReportRevByMonth[$ym] ?? []),
+            )));
+
+            foreach ($reportIds as $reportId) {
+                $txRev = (int) ($expressReportTxByMonth[$ym][$reportId] ?? 0);
+                $allocRev = (int) ($allocatedReportRevByMonth[$ym][$reportId] ?? 0);
+                $monthIncomes[$ym][self::BOOTH_EXPRESS] += max($txRev, $allocRev);
+            }
+
+            if (! $hasAllocatedEventsInMonth) {
+                foreach ($expressInvoiceTxsByMonth[$ym] ?? [] as $invTx) {
+                    $invId = (int) ($invTx['invoice_id'] ?? 0);
+                    if ($invId > 0 && isset($coveredInvoiceIds[$invId])) {
+                        continue;
+                    }
+
+                    $monthIncomes[$ym][self::BOOTH_EXPRESS] += (int) $invTx['amount'];
+                }
+            }
+        }
+
+        return $monthIncomes;
     }
 
     /**
@@ -406,7 +598,9 @@ class RekapPerbulanService
             // Jika booth Express memiliki data alokasi event pada periode ini, gunakan data event Express
             if ($booth === self::BOOTH_EXPRESS) {
                 if ($expressEventsData && ($expressEventsData['has_events'] ?? false)) {
-                    $income = (int) $expressEventsData['income'];
+                    $income = array_key_exists('unified_income', $expressEventsData)
+                        ? (int) $expressEventsData['unified_income']
+                        : (int) $expressEventsData['income'];
                     $lembar = (int) $expressEventsData['sheets'];
                     $sesi = (int) $expressEventsData['sessions'];
                     $hpp = (int) $expressEventsData['hpp'];
@@ -861,56 +1055,41 @@ class RekapPerbulanService
         $start = $months->first()->copy()->startOfMonth();
         $end = Carbon::createFromDate($year, $month, 1)->endOfMonth();
 
-        $rows = FinancialTransaction::query()
-            ->boothIncome()
-            ->whereBetween('financial_transactions.transaction_date', [$start->toDateString(), $end->toDateString()])
-            ->leftJoin('cabang', 'cabang.cabang_id', '=', 'financial_transactions.cabang_id')
-            ->leftJoin('financial_accounts', 'financial_accounts.id', '=', 'financial_transactions.account_id')
-            ->selectRaw('
-                financial_transactions.amount,
-                financial_transactions.transaction_date,
-                cabang.nama_cabang as branch_name,
-                financial_accounts.name as account_name
-            ')
-            ->get();
-
         $monthKeys = $months->map(fn (Carbon $m) => $m->format('Y-m'))->all();
         $monthLabels = $months->map(fn (Carbon $m) => MonthHelper::formatPeriod((int) $m->month, (int) $m->year))->all();
 
+        $monthlyIncomes = $this->getUnifiedBoothIncomeByMonth($start, $end);
+
         $boothSeries = [
-            self::BOOTH_JANUS => array_fill_keys($monthKeys, 0),
-            self::BOOTH_GOLIO => array_fill_keys($monthKeys, 0),
-            self::BOOTH_EXPRESS => array_fill_keys($monthKeys, 0),
+            self::BOOTH_JANUS => [],
+            self::BOOTH_GOLIO => [],
+            self::BOOTH_EXPRESS => [],
         ];
 
-        foreach ($rows as $row) {
-            $key = $row->transaction_date ? Carbon::parse($row->transaction_date)->format('Y-m') : null;
-            if ($key && array_key_exists($key, $boothSeries[self::BOOTH_JANUS])) {
-                $booth = $this->resolveBoothName($row->branch_name, $row->account_name);
-                if (isset($boothSeries[$booth][$key])) {
-                    $boothSeries[$booth][$key] += (int) $row->amount;
-                }
-            }
+        foreach ($monthKeys as $key) {
+            $boothSeries[self::BOOTH_JANUS][] = (int) ($monthlyIncomes[$key][self::BOOTH_JANUS] ?? 0);
+            $boothSeries[self::BOOTH_GOLIO][] = (int) ($monthlyIncomes[$key][self::BOOTH_GOLIO] ?? 0);
+            $boothSeries[self::BOOTH_EXPRESS][] = (int) ($monthlyIncomes[$key][self::BOOTH_EXPRESS] ?? 0);
         }
 
         $datasets = [
             [
                 'label' => self::BOOTH_JANUS,
-                'data' => array_values($boothSeries[self::BOOTH_JANUS]),
+                'data' => $boothSeries[self::BOOTH_JANUS],
                 'borderColor' => '#3b82f6',
                 'backgroundColor' => 'rgba(59, 130, 246, 0.1)',
                 'tension' => 0.3,
             ],
             [
                 'label' => self::BOOTH_GOLIO,
-                'data' => array_values($boothSeries[self::BOOTH_GOLIO]),
+                'data' => $boothSeries[self::BOOTH_GOLIO],
                 'borderColor' => '#f59e0b',
                 'backgroundColor' => 'rgba(245, 158, 11, 0.1)',
                 'tension' => 0.3,
             ],
             [
                 'label' => self::BOOTH_EXPRESS,
-                'data' => array_values($boothSeries[self::BOOTH_EXPRESS]),
+                'data' => $boothSeries[self::BOOTH_EXPRESS],
                 'borderColor' => '#8b5cf6',
                 'backgroundColor' => 'rgba(139, 92, 246, 0.1)',
                 'tension' => 0.3,

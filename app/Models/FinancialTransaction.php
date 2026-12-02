@@ -255,18 +255,13 @@ class FinancialTransaction extends Model
     }
 
     /**
-     * Filter khusus untuk transaksi pemasukan dengan kategori utama 'Pendapatan Booth'.
-     * Pendapatan kompensasi ganti rugi selalu dikecualikan agar tidak tercampur ke omzet operasional.
+     * Filter transaksi pemasukan operasional untuk seluruh dashboard & widget pendapatan.
+     * Mencakup kategori utama 'Pendapatan Booth', subkategori 'Pendapatan Ganti Rugi',
+     * 'Pelunasan Invoice', serta pemasukan cabang/akun relevan lainnya tanpa mengubah kategori aslinya.
      */
     public function scopeBoothIncome(Builder $query): Builder
     {
-        return $query
-            ->where('financial_transactions.transaction_type', self::TYPE_INCOME)
-            ->whereParentCategory(FinancialParentCategory::NAME_INCOME)
-            ->where(function (Builder $q): void {
-                $q->whereNull('financial_transactions.source_type')
-                    ->orWhere('financial_transactions.source_type', '!=', SessionCompensationFinancialService::SOURCE);
-            });
+        return $query->where('financial_transactions.transaction_type', self::TYPE_INCOME);
     }
 
     public function getTypeLabelAttribute(): string

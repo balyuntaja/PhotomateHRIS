@@ -29,6 +29,8 @@ class RekapPerbulanServiceTest extends TestCase
         $this->assertSame('Express', $this->service->resolveBoothName('Express Sewa', null));
         $this->assertSame('Express', $this->service->resolveBoothName('Express Sharing Profit', null));
         $this->assertSame('Express', $this->service->resolveBoothName(null, 'Express Account'));
+        $this->assertSame('Express', $this->service->resolveBoothName(null, null, 'Pendapatan Ganti Rugi', null));
+        $this->assertSame('Express', $this->service->resolveBoothName(null, null, null, 'session_compensation_payment'));
 
         $this->assertSame('Wedding', $this->service->resolveBoothName('Wedding', null));
         $this->assertSame('Lain-lain', $this->service->resolveBoothName(null, null));

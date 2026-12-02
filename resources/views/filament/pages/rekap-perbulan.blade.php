@@ -129,7 +129,7 @@
                 </div>
 
                 <div class="pt-3 border-t border-gray-100 dark:border-gray-700/60 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
-                    <span>* Sumber: transaksi kategori Pendapatan Booth</span>
+                    <span>* Sumber: seluruh pendapatan tercatat per cabang/akun (termasuk Pendapatan Ganti Rugi)</span>
                     <span class="font-medium text-gray-700 dark:text-gray-300">Periode: {{ $period['label'] }}</span>
                 </div>
             </div>
