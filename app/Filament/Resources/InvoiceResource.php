@@ -4,7 +4,10 @@ namespace App\Filament\Resources;
 
 use App\Filament\Resources\InvoiceResource\Pages;
 use App\Models\Invoice;
+use App\Models\Karyawan;
 use App\Utils\RupiahHelper;
+use Carbon\Carbon;
+use Closure;
 use Filament\Forms;
 use Filament\Forms\Form;
 use Filament\Forms\Get;
@@ -24,6 +27,8 @@ use Filament\Tables\Actions\ViewAction;
 use Filament\Tables\Actions\EditAction;
 use Filament\Tables\Actions\DeleteAction;
 use Filament\Tables\Actions\Action;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 
 class InvoiceResource extends Resource
 {
@@ -85,32 +90,104 @@ class InvoiceResource extends Resource
                             ->maxLength(255),
                         DatePicker::make('event_date')
                             ->label('Tanggal Acara (Mulai)')
-                            ->minDate(fn () => app()->runningUnitTests() ? null : now()->startOfDay())
+                            ->minDate(fn () => static::allowsPastEventAndDueDates() ? null : now()->startOfDay())
                             ->required()
+                            ->rules(['date'])
+                            ->rule(static fn (): Closure => function (string $attribute, mixed $value, Closure $fail): void {
+                                if (blank($value) || static::allowsPastEventAndDueDates()) {
+                                    return;
+                                }
+
+                                try {
+                                    $eventDate = Carbon::parse($value)->startOfDay();
+                                } catch (\Throwable) {
+                                    return;
+                                }
+
+                                if ($eventDate->lt(now()->startOfDay())) {
+                                    $fail('Tanggal Acara (Mulai) minimal harus hari ini atau setelahnya.');
+                                }
+                            })
                             ->live()
                             ->afterStateUpdated(function (Get $get, Set $set, ?string $state) {
-                                $endDate = $get('event_end_date');
-                                if (!$endDate || \Carbon\Carbon::parse($endDate)->lt(\Carbon\Carbon::parse($state))) {
-                                    $set('event_end_date', $state);
+                                if (blank($state)) {
+                                    return;
+                                }
+
+                                try {
+                                    $startDate = Carbon::parse($state);
+                                    $endDate = $get('event_end_date');
+                                    if (!$endDate || Carbon::parse($endDate)->lt($startDate)) {
+                                        $set('event_end_date', $state);
+                                    }
+                                } catch (\Throwable) {
+                                    // Invalid date strings are handled by field validation rules.
                                 }
                             }),
                         DatePicker::make('event_end_date')
                             ->label('Tanggal Acara (Selesai)')
-                            ->minDate(fn(Get $get) => $get('event_date') ?: (app()->runningUnitTests() ? null : now()->startOfDay()))
-                            ->nullable(),
+                            ->minDate(fn(Get $get) => $get('event_date') ?: (static::allowsPastEventAndDueDates() ? null : now()->startOfDay()))
+                            ->nullable()
+                            ->rules(['nullable', 'date'])
+                            ->rule(static fn (Get $get): Closure => function (string $attribute, mixed $value, Closure $fail) use ($get): void {
+                                if (blank($value)) {
+                                    return;
+                                }
+
+                                try {
+                                    $endDate = Carbon::parse($value)->startOfDay();
+                                } catch (\Throwable) {
+                                    return;
+                                }
+
+                                $startRaw = $get('event_date');
+                                if (filled($startRaw)) {
+                                    try {
+                                        if ($endDate->lt(Carbon::parse($startRaw)->startOfDay())) {
+                                            $fail('Tanggal Acara (Selesai) tidak boleh lebih awal dari Tanggal Acara (Mulai).');
+                                        }
+                                    } catch (\Throwable) {
+                                        // Validasi format event_date ditangani oleh field event_date.
+                                    }
+
+                                    return;
+                                }
+
+                                if (! static::allowsPastEventAndDueDates() && $endDate->lt(now()->startOfDay())) {
+                                    $fail('Tanggal Acara (Selesai) minimal harus hari ini atau setelahnya.');
+                                }
+                            }),
                         DatePicker::make('invoice_date')
                             ->label('Tanggal Invoice')
                             ->default(now())
                             ->required()
+                            ->rules(['date'])
                             ->live(),
                         DatePicker::make('max_dp_date')
                             ->label('Tanggal DP Maksimal')
-                            ->minDate(fn(Get $get) => $get('invoice_date') ?: (app()->runningUnitTests() ? null : now()->startOfDay()))
-                            ->nullable(),
+                            ->minDate(fn(Get $get) => $get('invoice_date') ?: (static::allowsPastEventAndDueDates() ? null : now()->startOfDay()))
+                            ->nullable()
+                            ->rules(['nullable', 'date']),
                         DatePicker::make('due_date')
                             ->label('Jatuh Tempo Pelunasan')
-                            ->minDate(fn () => app()->runningUnitTests() ? null : now()->startOfDay())
-                            ->required(),
+                            ->minDate(fn () => static::allowsPastEventAndDueDates() ? null : now()->startOfDay())
+                            ->required()
+                            ->rules(['date'])
+                            ->rule(static fn (): Closure => function (string $attribute, mixed $value, Closure $fail): void {
+                                if (blank($value) || static::allowsPastEventAndDueDates()) {
+                                    return;
+                                }
+
+                                try {
+                                    $dueDate = Carbon::parse($value)->startOfDay();
+                                } catch (\Throwable) {
+                                    return;
+                                }
+
+                                if ($dueDate->lt(now()->startOfDay())) {
+                                    $fail('Jatuh Tempo Pelunasan minimal harus hari ini atau setelahnya.');
+                                }
+                            }),
                     ])->columns(2),
 
                 Forms\Components\Section::make('Detail Layanan')
@@ -405,6 +482,13 @@ class InvoiceResource extends Resource
                 ActionGroup::make([
                     ViewAction::make(),
                     EditAction::make(),
+                    Action::make('duplicate')
+                        ->label('Duplicate Invoice')
+                        ->icon('heroicon-o-document-duplicate')
+                        ->color('info')
+                        ->url(fn(Invoice $record): string => static::getUrl('create', ['duplicate_from' => $record->getKey()]))
+                        ->authorize(fn(Invoice $record): bool => static::canReplicate($record) && static::canCreate())
+                        ->visible(fn(Invoice $record): bool => static::canReplicate($record) && static::canCreate()),
                     Action::make('pdf')
                         ->label('Download PDF')
                         ->icon('heroicon-o-document-arrow-down')
@@ -519,5 +603,96 @@ class InvoiceResource extends Resource
         } else {
             $set('duration', '0 Jam');
         }
+    }
+
+    /**
+     * Tentukan apakah user yang sedang login diizinkan menginput tanggal acara & pelunasan lampau.
+     * Admin (non-Super Admin) diizinkan, sedangkan Super Admin tetap mengikuti validasi minimal hari ini.
+     */
+    public static function allowsPastEventAndDueDates(?Karyawan $user = null): bool
+    {
+        $user ??= Auth::user();
+
+        if (! $user instanceof Karyawan) {
+            return false;
+        }
+
+        return ! $user->isStrictSuperAdmin() && $user->isAdminOrSuperAdmin();
+    }
+
+    /**
+     * Siapkan data form Create Invoice hasil duplikasi dari invoice sumber
+     * (selalu berstatus Draft, nomor invoice baru, tanggal invoice hari ini, tanpa DP/riwayat pembayaran).
+     *
+     * @return array<string, mixed>
+     */
+    public static function buildDuplicateFormData(Invoice $source): array
+    {
+        $source->loadMissing(['invoiceItems']);
+
+        $items = [];
+        $subtotal = 0;
+
+        foreach ($source->invoiceItems as $item) {
+            $isProduct = $item->item_type === 'product'
+                || (blank($item->item_type)
+                    && ($item->duration === '-' || empty($item->duration))
+                    && (empty($item->time_range) || $item->time_range === '-'));
+
+            $itemType = $isProduct ? 'product' : 'service';
+            $price = max(0, (int) round((float) $item->price));
+            $deviceCount = max(1, (int) ($item->device_count ?? 1));
+            $lineAmount = ($price === 0 && (float) $item->amount > 0)
+                ? (int) round((float) $item->amount)
+                : ($price * $deviceCount);
+
+            $subtotal += $lineAmount;
+            $isTba = ! $isProduct && (bool) $item->is_tba;
+
+            $items[(string) Str::uuid()] = [
+                'item_type' => $itemType,
+                'service_description' => (string) $item->service_description,
+                'is_tba' => $isTba,
+                'start_time' => ($isProduct || $isTba) ? null : $item->start_time,
+                'end_time' => ($isProduct || $isTba) ? null : $item->end_time,
+                'duration' => $isProduct ? '-' : ($item->duration ?: ($isTba ? '' : '-')),
+                'price' => $price,
+                'device_count' => $deviceCount,
+                'amount' => $lineAmount,
+            ];
+        }
+
+        $discount = max(0, (int) round((float) ($source->discount ?? 0)));
+        $total = max(0, $subtotal - $discount);
+
+        $data = [
+            'invoice_number' => Invoice::generateNextInvoiceNumber(),
+            'cabang_id' => $source->cabang_id,
+            'client_name' => (string) $source->client_name,
+            'event_name' => (string) $source->event_name,
+            'event_location' => (string) $source->event_location,
+            'person_in_charge' => (string) $source->person_in_charge,
+            'event_date' => $source->event_date?->toDateString(),
+            'event_end_date' => $source->event_end_date?->toDateString(),
+            'invoice_date' => now()->toDateString(),
+            'max_dp_date' => $source->max_dp_date?->toDateString(),
+            'due_date' => $source->due_date?->toDateString(),
+            'subtotal' => $subtotal,
+            'discount' => $discount,
+            'total' => $total,
+            'payment_bank' => filled($source->payment_bank) ? (string) $source->payment_bank : 'Bank Jago',
+            'payment_account_name' => filled($source->payment_account_name) ? (string) $source->payment_account_name : 'Billy Aldo Yudha Perwira',
+            'payment_account_number' => filled($source->payment_account_number) ? (string) $source->payment_account_number : '104332064900',
+            'status' => 'Draft',
+            'down_payment' => 0,
+            'dp_date' => null,
+            'notes' => filled($source->notes) ? (string) $source->notes : null,
+        ];
+
+        if ($items !== []) {
+            $data['invoiceItems'] = $items;
+        }
+
+        return $data;
     }
 }

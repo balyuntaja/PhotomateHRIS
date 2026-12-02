@@ -186,6 +186,10 @@ class ExpressEventAllocationService
             if ($dateStr) {
                 $matchingInvoice = Invoice::query()
                     ->whereDate('event_date', $dateStr)
+                    ->whereNotIn('status', [
+                        InvoiceSummaryService::STATUS_DRAFT,
+                        InvoiceSummaryService::STATUS_CANCELLED,
+                    ])
                     ->forCabang($report->cabang)
                     ->first();
                 if ($matchingInvoice) {

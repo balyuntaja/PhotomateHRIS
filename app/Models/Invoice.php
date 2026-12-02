@@ -294,16 +294,49 @@ class Invoice extends Model
         return $query;
     }
 
+    /**
+     * Hasilkan nomor invoice berikutnya sesuai format INV-PMT-YYYY-NNN tanpa bentrok.
+     */
+    public static function generateNextInvoiceNumber(?int $year = null): string
+    {
+        $targetYear = $year ?? (int) date('Y');
+        $prefix = 'INV-PMT-' . $targetYear . '-';
+
+        $maxSeq = 0;
+
+        $existingNumbers = static::query()
+            ->where('invoice_number', 'like', $prefix . '%')
+            ->pluck('invoice_number');
+
+        foreach ($existingNumbers as $number) {
+            if (preg_match('/^' . preg_quote($prefix, '/') . '(\d+)$/', (string) $number, $matches)) {
+                $maxSeq = max($maxSeq, (int) $matches[1]);
+            }
+        }
+
+        if ($maxSeq === 0) {
+            $lastInvoice = static::query()->orderBy('id', 'desc')->first();
+            if ($lastInvoice && preg_match('/(\d+)$/', (string) $lastInvoice->invoice_number, $matches)) {
+                $maxSeq = (int) substr((string) $matches[1], -3);
+            }
+        }
+
+        $nextSeq = $maxSeq + 1;
+        do {
+            $candidate = $prefix . str_pad((string) $nextSeq, 3, '0', STR_PAD_LEFT);
+            $nextSeq++;
+        } while (static::query()->where('invoice_number', $candidate)->exists());
+
+        return $candidate;
+    }
+
     protected static function boot()
     {
         parent::boot();
 
         static::creating(function ($invoice) {
-            if (!$invoice->invoice_number) {
-                $lastInvoice = static::orderBy('id', 'desc')->first();
-                $year = date('Y');
-                $number = $lastInvoice ? (int) substr($lastInvoice->invoice_number, -3) + 1 : 1;
-                $invoice->invoice_number = 'INV-PMT-' . $year . '-' . str_pad($number, 3, '0', STR_PAD_LEFT);
+            if (! $invoice->invoice_number) {
+                $invoice->invoice_number = static::generateNextInvoiceNumber();
             }
         });
     }
