@@ -3,6 +3,12 @@
         <table class="w-full text-left border-collapse text-xs">
             <thead>
                 <tr class="bg-gray-50/75 dark:bg-gray-700/50 text-gray-700 dark:text-gray-300 border-b border-gray-200 dark:border-gray-700">
+                    <th class="py-3 px-4 text-center">
+                        @if(auth()->user()?->isAdminOrSuperAdmin())
+                            @php($visibleBoothKeys = $records->map(fn ($record) => 'booth:' . $record->id)->all())
+                            <input type="checkbox" aria-label="Pilih semua rekap {{ $boothType }} pada halaman ini" wire:click="toggleSelectCurrentPageHpp" @checked($visibleBoothKeys !== [] && count(array_intersect($visibleBoothKeys, $selectedHppRecords)) === count($visibleBoothKeys)) class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                        @endif
+                    </th>
                     <th class="py-3 px-4 font-semibold">No Rekap</th>
                     <th class="py-3 px-4 font-semibold">Tgl Operasional</th>
                     <th class="py-3 px-4 font-semibold">Cabang</th>
@@ -18,6 +24,11 @@
             <tbody class="divide-y divide-gray-100 dark:divide-gray-700/60">
                 @forelse($records as $row)
                     <tr class="hover:bg-gray-50/50 dark:hover:bg-gray-700/30 transition-colors">
+                        <td class="py-3 px-4 text-center">
+                            @if(auth()->user()?->isAdminOrSuperAdmin())
+                                <input type="checkbox" aria-label="Pilih rekap {{ $row->sessionReport?->report_number ?? $row->id }}" wire:click="toggleHppSelection('booth:{{ $row->id }}')" @checked(in_array('booth:' . $row->id, $selectedHppRecords, true)) class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                            @endif
+                        </td>
                         <td class="py-3 px-4 font-mono font-medium text-gray-900 dark:text-white">
                             {{ $row->sessionReport?->report_number ?? "SR-{$row->session_report_id}" }}
                         </td>
@@ -43,25 +54,20 @@
                             {{ $row->formatted_total_hpp }}
                         </td>
                         <td class="py-3 px-4 text-center">
-                            @if($row->status === \App\Models\BoothSessionHpp::STATUS_POSTED)
+                            @if($row->isConfirmed())
                                 <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
                                     <x-heroicon-m-check-circle class="w-3.5 h-3.5 mr-1 text-emerald-500" />
-                                    Posted
+                                    Fixed
                                 </span>
-                            @elseif($row->status === \App\Models\BoothSessionHpp::STATUS_CONFIRMED)
-                                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-300">
-                                    <x-heroicon-m-check class="w-3.5 h-3.5 mr-1 text-blue-500" />
-                                    Confirmed
-                                </span>
-                            @elseif($row->status === \App\Models\BoothSessionHpp::STATUS_CALCULATED)
+                            @elseif($row->latestReopenAuditLog !== null)
                                 <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
-                                    <x-heroicon-m-calculator class="w-3.5 h-3.5 mr-1 text-amber-500" />
-                                    Draft
+                                    <x-heroicon-m-arrow-path-rounded-square class="w-3.5 h-3.5 mr-1" />
+                                    Reopened
                                 </span>
                             @else
                                 <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300">
                                     <x-heroicon-m-clock class="w-3.5 h-3.5 mr-1 text-gray-400" />
-                                    Pending
+                                    Open
                                 </span>
                             @endif
                         </td>
@@ -91,19 +97,6 @@
                                     </button>
                                 @endif
 
-                                {{-- Post ke Akuntansi Button --}}
-                                @if($row->isConfirmed() && ! $row->isPosted())
-                                    <button
-                                        wire:click="postBoothHpp({{ $row->id }})"
-                                        type="button"
-                                        title="Post ke Akuntansi (Financial Transaction)"
-                                        class="pm-btn pm-btn-primary pm-btn-xs"
-                                    >
-                                        <x-heroicon-m-arrow-up-tray class="w-3.5 h-3.5" />
-                                        Post
-                                    </button>
-                                @endif
-
                                 {{-- Buka Kembali Button --}}
                                 @if($row->isConfirmed())
                                     <button
@@ -120,7 +113,7 @@
                     </tr>
                 @empty
                     <tr>
-                        <td colspan="10" class="py-8 text-center text-gray-400 dark:text-gray-500">
+                        <td colspan="11" class="py-8 text-center text-gray-400 dark:text-gray-500">
                             <x-heroicon-o-inbox class="w-8 h-8 mx-auto mb-2 opacity-50" />
                             <p class="text-xs">Tidak ada data rekap sesi {{ $boothType }} pada periode ini.</p>
                             <p class="text-[11px] mt-1 text-gray-400">Pastikan rekap sesi operasional berstatus Approved.</p>
@@ -128,19 +121,19 @@
                     </tr>
                 @endforelse
             </tbody>
-            @if($records->isNotEmpty())
+            @if($totalRecords->isNotEmpty())
                 <tfoot class="bg-gray-50/75 dark:bg-gray-700/50 border-t border-gray-200 dark:border-gray-700 font-bold text-gray-900 dark:text-white">
                     <tr>
-                        <td colspan="3" class="py-3 px-4">TOTAL {{ strtoupper($boothType) }}</td>
-                        <td class="py-3 px-4 text-right">{{ number_format($records->sum('total_sessions')) }}</td>
-                        <td class="py-3 px-4 text-right">{{ number_format($records->sum('total_sheets')) }}</td>
-                        <td class="py-3 px-4 text-right font-mono">{{ \App\Utils\RupiahHelper::format($records->sum('revenue')) }}</td>
+                        <td colspan="4" class="py-3 px-4">TOTAL {{ strtoupper($boothType) }}</td>
+                        <td class="py-3 px-4 text-right">{{ number_format($totalRecords->sum('total_sessions')) }}</td>
+                        <td class="py-3 px-4 text-right">{{ number_format($totalRecords->sum('total_sheets')) }}</td>
+                        <td class="py-3 px-4 text-right font-mono">{{ \App\Utils\RupiahHelper::format($totalRecords->sum('revenue')) }}</td>
                         <td class="py-3 px-4 text-right font-mono">-</td>
                         <td class="py-3 px-4 text-right font-mono text-primary-600 dark:text-primary-400">
-                            {{ \App\Utils\RupiahHelper::format($records->whereIn('status', ['confirmed', 'posted'])->sum('total_hpp')) }}
+                            {{ \App\Utils\RupiahHelper::format($totalRecords->whereIn('status', ['confirmed', 'posted'])->sum('total_hpp')) }}
                         </td>
                         <td colspan="2" class="py-3 px-4 text-center text-xs text-gray-500 font-normal">
-                            {{ $records->whereIn('status', ['confirmed', 'posted'])->count() }} / {{ $records->count() }} Terkonfirmasi
+                            {{ $totalRecords->whereIn('status', ['confirmed', 'posted'])->count() }} / {{ $totalRecords->count() }} Fixed
                         </td>
                     </tr>
                 </tfoot>

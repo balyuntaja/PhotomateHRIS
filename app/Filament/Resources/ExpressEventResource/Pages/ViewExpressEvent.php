@@ -338,7 +338,7 @@ class ViewExpressEvent extends ViewRecord
 
                         Notification::make()
                             ->title('HPP Berhasil Dikonfirmasi')
-                            ->body('Snapshot perhitungan HPP telah disimpan. Event siap diposting ke Jurnal Keuangan.')
+                            ->body('Snapshot perhitungan HPP telah disimpan sebagai informasi biaya produksi. Event siap difinalisasi.')
                             ->success()
                             ->send();
 
@@ -347,34 +347,6 @@ class ViewExpressEvent extends ViewRecord
                     } catch (\Throwable $e) {
                         Notification::make()
                             ->title('Gagal Konfirmasi HPP')
-                            ->body($e->getMessage())
-                            ->danger()
-                            ->send();
-                    }
-                }),
-
-            Actions\Action::make('post_accounting')
-                ->label('Posting ke Jurnal')
-                ->icon('heroicon-o-paper-airplane')
-                ->color('primary')
-                ->requiresConfirmation()
-                ->modalHeading('Posting HPP ke Modul Keuangan')
-                ->modalDescription('HPP akan dicatat sebagai transaksi pengeluaran (beban HPP Express) pada modul Keuangan & Jurnal Umum.')
-                ->visible(fn (): bool => $record->hpp_status === ExpressEvent::HPP_CONFIRMED)
-                ->action(function () use ($record) {
-                    try {
-                        $transactions = app(ExpressEventAccountingService::class)->postHpp($record, auth()->user());
-
-                        Notification::make()
-                            ->title('HPP Berhasil Diposting ke Jurnal')
-                            ->body(count($transactions) . ' transaksi pengeluaran HPP berhasil dicatat di Jurnal Keuangan.')
-                            ->success()
-                            ->send();
-
-                        $this->refreshFormData(['hpp_status']);
-                    } catch (\Throwable $e) {
-                        Notification::make()
-                            ->title('Gagal Posting ke Jurnal')
                             ->body($e->getMessage())
                             ->danger()
                             ->send();
@@ -398,7 +370,7 @@ class ViewExpressEvent extends ViewRecord
 
                         Notification::make()
                             ->title('Event Dibuka Kembali')
-                            ->body('Event dapat diedit kembali. Entri jurnal sebelumnya telah dibalik secara aman.')
+                            ->body('Event dapat diedit kembali. Jika event memiliki posting HPP lama, transaksi terkait telah dibalik.')
                             ->warning()
                             ->send();
 

@@ -9,6 +9,7 @@ use App\Models\ExpressEventInvoice;
 use App\Models\Karyawan;
 use App\Models\SessionReport;
 use App\Services\ExpressEventAllocationService;
+use App\Services\HppBulkActionService;
 use App\Utils\MonthHelper;
 use App\Utils\RupiahHelper;
 use Filament\Forms;
@@ -20,6 +21,7 @@ use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\HtmlString;
@@ -41,6 +43,11 @@ class ExpressEventResource extends Resource
     protected static ?string $pluralModelLabel = 'Manajemen HPP';
 
     protected static ?string $slug = 'keuangan/hpp-event-express';
+
+    public static function getEloquentQuery(): Builder
+    {
+        return parent::getEloquentQuery()->with('latestReopenAuditLog');
+    }
 
     public static function form(Form $form): Form
     {
@@ -696,11 +703,15 @@ class ExpressEventResource extends Resource
                     ->color(fn (ExpressEvent $record): string => $record->invoice_connection_status_color),
 
                 Tables\Columns\TextColumn::make('completeness_status')
-                    ->label('Status Pengelolaan HPP')
+                    ->label('Status HPP')
                     ->badge()
-                    ->state(fn (ExpressEvent $record): string => $record->completeness_status_label)
-                    ->description(fn (ExpressEvent $record): string => $record->hpp_status_label)
-                    ->color(fn (ExpressEvent $record): string => $record->completeness_status_color),
+                    ->state(fn (ExpressEvent $record): string => in_array($record->hpp_status, [ExpressEvent::HPP_CONFIRMED, ExpressEvent::HPP_POSTED], true)
+                        ? 'Fixed'
+                        : ($record->latestReopenAuditLog !== null ? 'Reopened' : 'Open'))
+                    ->description(fn (ExpressEvent $record): string => $record->completeness_status_label)
+                    ->color(fn (ExpressEvent $record): string => in_array($record->hpp_status, [ExpressEvent::HPP_CONFIRMED, ExpressEvent::HPP_POSTED], true)
+                        ? 'success'
+                        : ($record->latestReopenAuditLog !== null ? 'warning' : 'gray')),
             ])
             ->filters([
                 Tables\Filters\SelectFilter::make('tahun')
@@ -805,10 +816,55 @@ class ExpressEventResource extends Resource
             ])
             ->bulkActions([
                 Tables\Actions\BulkActionGroup::make([
-                    Tables\Actions\DeleteBulkAction::make()
-                        ->visible(fn (): bool => auth()->user()?->isSuperAdmin() ?? false),
+                    Tables\Actions\BulkAction::make('hpp_reopen')
+                        ->label('Reopen HPP')
+                        ->icon('heroicon-o-arrow-path-rounded-square')
+                        ->color('warning')
+                        ->modalHeading('Reopen HPP Terpilih')
+                        ->modalDescription(fn (EloquentCollection $records): string => self::bulkSelectionDescription($records))
+                        ->form([
+                            Forms\Components\Textarea::make('reason')->label('Alasan Reopen')->required()->maxLength(1000),
+                        ])
+                        ->visible(fn (): bool => auth()->user()?->isAdminOrSuperAdmin() ?? false)
+                        ->action(fn (EloquentCollection $records, array $data) => self::runExpressBulk('reopen', $records, $data))
+                        ->deselectRecordsAfterCompletion(),
+                    Tables\Actions\BulkAction::make('hpp_fix')
+                        ->label('Set Fixed')
+                        ->icon('heroicon-o-check-badge')
+                        ->color('success')
+                        ->modalHeading('Set Fixed untuk Event Terpilih')
+                        ->modalDescription(fn (EloquentCollection $records): string => self::bulkSelectionDescription($records) . ' Hanya event yang lolos validasi yang akan ditetapkan Fixed.')
+                        ->requiresConfirmation()
+                        ->visible(fn (): bool => auth()->user()?->isAdminOrSuperAdmin() ?? false)
+                        ->action(fn (EloquentCollection $records) => self::runExpressBulk('fix', $records, []))
+                        ->deselectRecordsAfterCompletion(),
+                    Tables\Actions\BulkAction::make('hpp_edit_notes')
+                        ->label('Bulk Edit Catatan')
+                        ->icon('heroicon-o-pencil-square')
+                        ->modalHeading('Bulk Edit Event HPP')
+                        ->modalDescription(fn (EloquentCollection $records): string => self::bulkSelectionDescription($records))
+                        ->form([
+                            Forms\Components\Checkbox::make('update_notes')->label('Ubah Catatan Event')->live(),
+                            Forms\Components\Textarea::make('notes')->label('Catatan Baru')->maxLength(5000)
+                                ->required(fn (Get $get): bool => (bool) $get('update_notes'))
+                                ->visible(fn (Get $get): bool => (bool) $get('update_notes')),
+                        ])
+                        ->visible(fn (): bool => auth()->user()?->isAdminOrSuperAdmin() ?? false)
+                        ->action(fn (EloquentCollection $records, array $data) => self::runExpressBulk('edit', $records, $data))
+                        ->deselectRecordsAfterCompletion(),
+                    Tables\Actions\BulkAction::make('hpp_delete_safe')
+                        ->label('Delete Selected')
+                        ->icon('heroicon-o-trash')
+                        ->color('danger')
+                        ->modalHeading('Hapus Event HPP Terpilih')
+                        ->modalDescription(fn (EloquentCollection $records): string => self::bulkSelectionDescription($records) . ' Event yang masih memiliki relasi rekap, invoice, snapshot HPP, atau transaksi keuangan akan ditolak.')
+                        ->requiresConfirmation()
+                        ->visible(fn (): bool => auth()->user()?->isAdminOrSuperAdmin() ?? false)
+                        ->action(fn (EloquentCollection $records) => self::runExpressBulk('delete', $records, []))
+                        ->deselectRecordsAfterCompletion(),
                 ]),
             ])
+            ->selectCurrentPageOnly(false)
             ->defaultSort('start_date', 'desc')
             ->emptyStateHeading('Belum Ada Event Express')
             ->emptyStateDescription('Buat data event Express baru dan hubungkan dengan rekap sesi operasional yang telah disetujui.')
@@ -818,6 +874,42 @@ class ExpressEventResource extends Resource
     public static function getRelations(): array
     {
         return [];
+    }
+
+    private static function bulkSelectionDescription(EloquentCollection $records): string
+    {
+        $names = $records->take(8)->map(fn (ExpressEvent $event): string => $event->event_name)->implode(', ');
+        $remaining = $records->count() - min(8, $records->count());
+
+        return "{$records->count()} event dipilih: {$names}" . ($remaining > 0 ? " dan {$remaining} lainnya." : '.');
+    }
+
+    private static function runExpressBulk(string $action, EloquentCollection $records, array $data): void
+    {
+        try {
+            $result = app(HppBulkActionService::class)->run(
+                $action,
+                $records->map(fn (ExpressEvent $event): string => "express:{$event->id}")->all(),
+                auth()->user(),
+                $data
+            );
+            $failedCount = count($result['failed']);
+            $successCount = count($result['success']);
+            $successNames = collect($result['success'])->take(4)->pluck('label')->implode(', ');
+            $failureDetails = collect($result['failed'])->take(4)
+                ->map(fn (array $item): string => "{$item['label']}: {$item['reason']}")
+                ->implode(' | ');
+            $details = ($successNames !== '' ? "Berhasil: {$successNames}" . ($successCount > 4 ? ' dan lainnya.' : '') : '')
+                . ($failureDetails !== '' ? " Gagal/dilewati: {$failureDetails}" . ($failedCount > 4 ? ' dan lainnya.' : '') : '');
+
+            Notification::make()
+                ->title('Bulk Action HPP Selesai')
+                ->body("Berhasil: {$successCount}; gagal/dilewati: {$failedCount}. {$details}")
+                ->color($failedCount > 0 ? 'warning' : 'success')
+                ->send();
+        } catch (\Throwable $exception) {
+            Notification::make()->title('Bulk Action Gagal')->body($exception->getMessage())->danger()->send();
+        }
     }
 
     public static function getWidgets(): array

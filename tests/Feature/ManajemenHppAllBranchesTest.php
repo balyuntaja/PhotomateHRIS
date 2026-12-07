@@ -22,6 +22,7 @@ use App\Models\SessionReport;
 use App\Services\BoothHppAccountingService;
 use App\Services\BoothHppService;
 use App\Services\HppDashboardService;
+use App\Services\HppBulkActionService;
 use App\Services\RekapPerbulanService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -43,6 +44,7 @@ class ManajemenHppAllBranchesTest extends TestCase
     protected Karyawan $crewUser;
 
     protected FinancialParentCategory $persediaanCategory;
+    protected int $reportSequence = 0;
 
     protected function setUp(): void
     {
@@ -135,7 +137,7 @@ class ManajemenHppAllBranchesTest extends TestCase
     protected function createApprovedReport(Cabang $cabang, string $date, int $sheets, int $sessions, int $omzet): SessionReport
     {
         return SessionReport::create([
-            'report_number' => 'SR-' . strtoupper(substr($cabang->nama_cabang, 0, 3)) . '-' . rand(1000, 9999),
+            'report_number' => 'SR-' . strtoupper(substr($cabang->nama_cabang, 0, 3)) . '-' . str_pad((string) ++$this->reportSequence, 4, '0', STR_PAD_LEFT),
             'report_date' => $date,
             'status' => SessionReport::STATUS_APPROVED,
             'cabang_id' => $cabang->cabang_id,
@@ -307,7 +309,7 @@ class ManajemenHppAllBranchesTest extends TestCase
     }
 
     // =========================================================================
-    // 4. INTEGRASI ACCOUNTING & POSTING KE FINANCIAL_TRANSACTIONS
+    // 4. INTEGRASI HPP DENGAN INFORMASI PROFITABILITAS (TANPA POSTING EXPENSE)
     // =========================================================================
 
     public function test_9_unconfirmed_hpp_cannot_be_posted_to_accounting(): void
@@ -325,7 +327,7 @@ class ManajemenHppAllBranchesTest extends TestCase
         $accountingService->postHpp($record, $this->financeUser);
     }
 
-    public function test_10_post_janus_hpp_creates_expense_in_persediaan_idempotently(): void
+    public function test_10_confirming_janus_hpp_does_not_create_financial_expense(): void
     {
         $report = $this->createApprovedReport($this->cabangJanus, '2026-11-23', 100, 80, 3000000);
         $service = app(BoothHppService::class);
@@ -336,31 +338,92 @@ class ManajemenHppAllBranchesTest extends TestCase
         $service->confirmHpp($record, $this->financeUser);
 
         $accountingService = app(BoothHppAccountingService::class);
-        $tx = $accountingService->postHpp($record, $this->financeUser);
+        try {
+            $accountingService->postHpp($record, $this->financeUser);
+            $this->fail('HPP tidak boleh menghasilkan transaksi pengeluaran.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('tidak dapat diposting', $exception->getMessage());
+        }
 
-        $record->refresh();
-        $this->assertSame(BoothSessionHpp::STATUS_POSTED, $record->status);
-        $this->assertSame($tx->id, $record->financial_transaction_id);
-
-        $this->assertDatabaseHas('financial_transactions', [
-            'id' => $tx->id,
-            'source_type' => 'booth_session_hpp',
-            'source_id' => $record->id,
-            'amount' => 250000, // 100 * 2500
-        ]);
-        $this->assertSame('2026-11-23', Carbon::parse($tx->transaction_date)->toDateString());
-
-        // Verifikasi kategori parent Persediaan
-        $this->assertSame($this->persediaanCategory->id, $tx->category->parent_category_id);
-        $this->assertSame('HPP Janus', $tx->category->name);
-
-        // Test Idempotency: posting ulang tidak membuat transaksi baru ganda
-        $tx2 = $accountingService->postHpp($record, $this->financeUser);
-        $this->assertSame($tx->id, $tx2->id);
-        $this->assertSame(1, FinancialTransaction::where('source_type', 'booth_session_hpp')->where('source_id', $record->id)->count());
+        $this->assertSame(BoothSessionHpp::STATUS_CONFIRMED, $record->fresh()->status);
+        $this->assertNull($record->fresh()->financial_transaction_id);
+        $this->assertSame(0, FinancialTransaction::where('source_type', 'booth_session_hpp')->count());
     }
 
-    public function test_11_post_golio_hpp_creates_expense_in_persediaan_idempotently(): void
+    public function test_confirmed_hpp_remains_in_booth_profitability_but_not_actual_expenses(): void
+    {
+        $report = $this->createApprovedReport($this->cabangJanus, '2026-11-23', 100, 80, 2000000);
+        $hppService = app(BoothHppService::class);
+        $hppService->syncApprovedRecaps('Janus');
+        $record = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
+        $hppService->setTariff($record, 8000, $this->financeUser);
+        $hppService->confirmHpp($record, $this->financeUser);
+
+        $incomeParent = FinancialParentCategory::firstOrCreate(['name' => 'Pendapatan']);
+        $incomeCategory = FinancialCategory::firstOrCreate(
+            ['name' => 'Event', 'transaction_type' => FinancialTransaction::TYPE_INCOME],
+            ['parent_category_id' => $incomeParent->id, 'is_active' => true]
+        );
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_INCOME,
+            'amount' => 2000000,
+            'category_id' => $incomeCategory->id,
+            'parent_category_id' => $incomeParent->id,
+            'cabang_id' => $this->cabangJanus->cabang_id,
+            'transaction_date' => '2026-11-23',
+            'description' => 'Pendapatan aktual booth',
+        ]);
+
+        foreach ([['Kertas Foto', 500000], ['Tinta', 300000]] as [$name, $amount]) {
+            $category = FinancialCategory::firstOrCreate(
+                [
+                    'name' => $name,
+                    'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+                    'parent_category_id' => $this->persediaanCategory->id,
+                ],
+                ['group_name' => 'Operasional', 'is_active' => true]
+            );
+            FinancialTransaction::create([
+                'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+                'amount' => $amount,
+                'category_id' => $category->id,
+                'parent_category_id' => $this->persediaanCategory->id,
+                'cabang_id' => $this->cabangJanus->cabang_id,
+                'transaction_date' => '2026-11-23',
+                'description' => 'Pembelian aktual ' . $name,
+            ]);
+        }
+
+        // Simulasikan baris dari versi lama yang dapat diidentifikasi dari source_type.
+        $legacyCategory = FinancialCategory::create([
+            'name' => 'HPP Janus Legacy',
+            'group_name' => 'Operasional',
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'parent_category_id' => $this->persediaanCategory->id,
+            'is_active' => true,
+        ]);
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 800000,
+            'category_id' => $legacyCategory->id,
+            'parent_category_id' => $this->persediaanCategory->id,
+            'cabang_id' => $this->cabangJanus->cabang_id,
+            'transaction_date' => '2026-11-23',
+            'source_type' => BoothHppAccountingService::SOURCE_TYPE,
+            'source_id' => (string) $record->id,
+            'description' => 'Legacy HPP posting',
+        ]);
+
+        $data = app(RekapPerbulanService::class)->getReportData(2026, 11);
+
+        $this->assertSame(800000, $data['expense_matrix']['grand_total']);
+        $this->assertSame(800000, $data['expense_matrix']['matrix']['Persediaan']['Janus']);
+        $this->assertSame(800000, $data['booth_table']['rows']['Janus']['hpp']);
+        $this->assertSame(1200000, $data['booth_table']['rows']['Janus']['nett_profit']);
+        $this->assertSame(2000000, $data['booth_table']['rows']['Janus']['income']);
+    }
+
+    public function test_11_confirming_golio_hpp_does_not_create_financial_expense(): void
     {
         $report = $this->createApprovedReport($this->cabangGolio, '2026-11-24', 80, 70, 2400000);
         $service = app(BoothHppService::class);
@@ -371,16 +434,15 @@ class ManajemenHppAllBranchesTest extends TestCase
         $service->confirmHpp($record, $this->financeUser);
 
         $accountingService = app(BoothHppAccountingService::class);
-        $tx = $accountingService->postHpp($record, $this->financeUser);
+        try {
+            $accountingService->postHpp($record, $this->financeUser);
+            $this->fail('HPP tidak boleh menghasilkan transaksi pengeluaran.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('tidak dapat diposting', $exception->getMessage());
+        }
 
-        $this->assertDatabaseHas('financial_transactions', [
-            'id' => $tx->id,
-            'source_type' => 'booth_session_hpp',
-            'source_id' => $record->id,
-            'amount' => 240000, // 80 * 3000
-        ]);
-        $this->assertSame('2026-11-24', Carbon::parse($tx->transaction_date)->toDateString());
-        $this->assertSame('HPP Golio', $tx->category->name);
+        $this->assertSame(BoothSessionHpp::STATUS_CONFIRMED, $record->fresh()->status);
+        $this->assertSame(0, FinancialTransaction::where('source_type', 'booth_session_hpp')->count());
     }
 
     public function test_12_reopening_janus_hpp_reverses_accounting_transaction_with_reason(): void
@@ -392,8 +454,28 @@ class ManajemenHppAllBranchesTest extends TestCase
         $record = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
         $service->confirmHpp($record, $this->financeUser);
 
-        $accountingService = app(BoothHppAccountingService::class);
-        $tx = $accountingService->postHpp($record, $this->financeUser);
+        $category = FinancialCategory::create([
+            'name' => 'Pembelian Kertas Foto',
+            'group_name' => 'Operasional',
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'parent_category_id' => $this->persediaanCategory->id,
+            'is_active' => true,
+        ]);
+        $tx = FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 500000,
+            'category_id' => $category->id,
+            'parent_category_id' => $this->persediaanCategory->id,
+            'cabang_id' => $this->cabangJanus->cabang_id,
+            'transaction_date' => '2026-11-25',
+            'source_type' => 'booth_session_hpp',
+            'source_id' => (string) $record->id,
+            'description' => 'Legacy HPP posting',
+        ]);
+        $record->update([
+            'status' => BoothSessionHpp::STATUS_POSTED,
+            'financial_transaction_id' => $tx->id,
+        ]);
 
         // Reopen dengan alasan
         $service->reopenHpp($record, 'Revisi karena selisih stock kertas', $this->financeUser);
@@ -415,45 +497,26 @@ class ManajemenHppAllBranchesTest extends TestCase
         ]);
     }
 
-    public function test_12b_reposting_after_reopen_or_soft_delete_restores_transaction_without_duplicate_key_error(): void
+    public function test_12b_reconfirming_after_reopen_does_not_create_a_transaction(): void
     {
         $report = $this->createApprovedReport($this->cabangJanus, '2026-11-07', 51, 51, 2000000);
         $service = app(BoothHppService::class);
-        $accountingService = app(BoothHppAccountingService::class);
         $service->syncApprovedRecaps('Janus');
 
         $record = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
         $service->setTariff($record, 8000, $this->financeUser);
         $service->confirmHpp($record, $this->financeUser);
 
-        // Posting pertama kali: 51 * 8.000 = 408.000
-        $firstTx = $accountingService->postHpp($record, $this->financeUser);
-        $this->assertSame(408000, (int) $firstTx->amount);
-
-        // Buka kembali (men-soft-delete FinancialTransaction) -> ubah tarif -> konfirmasi -> posting ulang
+        // Confirm/reopen/reconfirm must not create a new financial transaction.
+        $this->assertSame(0, FinancialTransaction::where('source_type', 'booth_session_hpp')->count());
         $service->reopenHpp($record, 'Koreksi tarif HPP November', $this->financeUser);
-        $this->assertSoftDeleted('financial_transactions', ['id' => $firstTx->id]);
 
         $record->refresh();
         $service->setTariff($record, 9000, $this->financeUser);
         $service->confirmHpp($record, $this->financeUser);
-
-        $repostedTx = $accountingService->postHpp($record, $this->financeUser);
-        $this->assertSame($firstTx->id, $repostedTx->id);
-        $this->assertNull($repostedTx->fresh()->deleted_at);
-        $this->assertSame(459000, (int) $repostedTx->fresh()->amount); // 51 * 9.000
-        $this->assertStringStartsWith('HPP Janus (51 lbr @ Rp 9.000)', (string) $repostedTx->fresh()->description);
-        $this->assertSame(BoothSessionHpp::STATUS_POSTED, $record->fresh()->status);
-        $this->assertSame($repostedTx->id, $record->fresh()->financial_transaction_id);
-
-        // Skenario 2: Transaksi dihapus manual (soft delete) di Transaksi Keuangan lalu di-post ulang
-        $repostedTx->delete();
-        $this->assertSoftDeleted('financial_transactions', ['id' => $repostedTx->id]);
-
-        $restoredTx = $accountingService->postHpp($record->fresh(), $this->financeUser);
-        $this->assertSame($repostedTx->id, $restoredTx->id);
-        $this->assertNull($restoredTx->fresh()->deleted_at);
-        $this->assertSame(1, FinancialTransaction::withTrashed()->where('source_type', 'booth_session_hpp')->where('source_id', (string) $record->id)->count());
+        $this->assertSame(BoothSessionHpp::STATUS_CONFIRMED, $record->fresh()->status);
+        $this->assertSame(459000.0, (float) $record->fresh()->total_hpp);
+        $this->assertSame(0, FinancialTransaction::where('source_type', 'booth_session_hpp')->count());
     }
 
     // =========================================================================
@@ -661,5 +724,133 @@ class ManajemenHppAllBranchesTest extends TestCase
 
         $record->refresh();
         $this->assertTrue($record->isConfirmed());
+    }
+
+    public function test_bulk_reopen_only_reopens_fixed_booth_hpp_and_preserves_amounts(): void
+    {
+        $fixedReport = $this->createApprovedReport($this->cabangJanus, '2026-11-18', 80, 60, 2000000);
+        $openReport = $this->createApprovedReport($this->cabangGolio, '2026-11-19', 50, 45, 1500000);
+        $service = app(BoothHppService::class);
+        $service->syncApprovedRecaps();
+        $fixed = BoothSessionHpp::where('session_report_id', $fixedReport->id)->firstOrFail();
+        $open = BoothSessionHpp::where('session_report_id', $openReport->id)->firstOrFail();
+        $service->confirmHpp($fixed, $this->superAdmin);
+        $oldAmount = $fixed->fresh()->total_hpp;
+        $oldRate = $fixed->fresh()->hpp_rate_per_sheet;
+
+        $result = app(HppBulkActionService::class)->run('reopen', ["booth:{$fixed->id}", "booth:{$open->id}"], $this->superAdmin, ['reason' => 'Koreksi administrasi']);
+
+        $this->assertCount(1, $result['success']);
+        $this->assertCount(1, $result['failed']);
+        $this->assertSame(BoothSessionHpp::STATUS_CALCULATED, $fixed->fresh()->status);
+        $this->assertEquals($oldAmount, $fixed->fresh()->total_hpp);
+        $this->assertEquals($oldRate, $fixed->fresh()->hpp_rate_per_sheet);
+        $this->assertSame(BoothSessionHpp::STATUS_CALCULATED, $open->fresh()->status);
+        $this->assertDatabaseHas('booth_hpp_audit_logs', [
+            'booth_session_hpp_id' => $fixed->id,
+            'action' => 'reopened',
+            'user_id' => $this->superAdmin->karyawan_id,
+        ]);
+    }
+
+    public function test_bulk_set_fixed_processes_valid_booth_and_reports_invalid_one(): void
+    {
+        $validReport = $this->createApprovedReport($this->cabangJanus, '2026-11-20', 80, 60, 2000000);
+        $invalidReport = $this->createApprovedReport($this->cabangGolio, '2026-11-21', 50, 45, 1500000);
+        $service = app(BoothHppService::class);
+        $service->syncApprovedRecaps();
+        $valid = BoothSessionHpp::where('session_report_id', $validReport->id)->firstOrFail();
+        $invalid = BoothSessionHpp::where('session_report_id', $invalidReport->id)->firstOrFail();
+        $invalid->update(['hpp_rate_per_sheet' => null]);
+
+        $result = app(HppBulkActionService::class)->run('fix', ["booth:{$valid->id}", "booth:{$invalid->id}"], $this->superAdmin);
+
+        $this->assertCount(1, $result['success']);
+        $this->assertCount(1, $result['failed']);
+        $this->assertSame(BoothSessionHpp::STATUS_CONFIRMED, $valid->fresh()->status);
+        $this->assertSame(BoothSessionHpp::STATUS_CALCULATED, $invalid->fresh()->status);
+        $this->assertSame(0, FinancialTransaction::count());
+    }
+
+    public function test_bulk_edit_updates_only_selected_notes_and_audits_the_change(): void
+    {
+        $report = $this->createApprovedReport($this->cabangJanus, '2026-11-22', 80, 60, 2000000);
+        app(BoothHppService::class)->syncApprovedRecaps('Janus');
+        $record = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
+        $record->update(['notes' => 'Catatan lama']);
+        $amount = $record->total_hpp;
+        $rate = $record->hpp_rate_per_sheet;
+
+        $result = app(HppBulkActionService::class)->run('edit', ["booth:{$record->id}"], $this->superAdmin, [
+            'update_notes' => true,
+            'notes' => 'Catatan massal',
+        ]);
+
+        $this->assertCount(1, $result['success']);
+        $this->assertSame('Catatan massal', $record->fresh()->notes);
+        $this->assertEquals($amount, $record->fresh()->total_hpp);
+        $this->assertEquals($rate, $record->fresh()->hpp_rate_per_sheet);
+        $this->assertDatabaseHas('booth_hpp_audit_logs', ['booth_session_hpp_id' => $record->id, 'action' => 'bulk_notes_updated']);
+    }
+
+    public function test_bulk_delete_refuses_booth_hpp_linked_to_session_report(): void
+    {
+        $report = $this->createApprovedReport($this->cabangJanus, '2026-11-23', 80, 60, 2000000);
+        app(BoothHppService::class)->syncApprovedRecaps('Janus');
+        $record = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
+
+        $result = app(HppBulkActionService::class)->run('delete', ["booth:{$record->id}"], $this->superAdmin);
+
+        $this->assertCount(0, $result['success']);
+        $this->assertCount(1, $result['failed']);
+        $this->assertNotSoftDeleted('booth_session_hpp', ['id' => $record->id]);
+        $this->assertDatabaseHas('session_reports', ['id' => $report->id]);
+    }
+
+    public function test_non_admin_cannot_call_bulk_hpp_service_directly(): void
+    {
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+
+        app(HppBulkActionService::class)->run('fix', ['booth:1'], $this->crewUser);
+    }
+
+    public function test_non_admin_cannot_call_legacy_bulk_confirm_livewire_action(): void
+    {
+        $this->actingAs($this->crewUser);
+        $this->expectException(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+
+        (new ListExpressEvents())->bulkConfirmBooth('Janus');
+    }
+
+    public function test_admin_can_select_single_and_all_booth_rows_across_pages(): void
+    {
+        $this->actingAs($this->superAdmin);
+        $reports = collect(range(1, 26))->map(fn (int $index): SessionReport => $this->createApprovedReport(
+            $this->cabangJanus,
+            '2026-11-' . str_pad((string) min($index, 28), 2, '0', STR_PAD_LEFT),
+            80,
+            60,
+            2000000
+        ));
+        app(BoothHppService::class)->syncApprovedRecaps('Janus');
+        $records = BoothSessionHpp::whereIn('session_report_id', $reports->pluck('id'))->orderBy('id')->get();
+        $firstKey = "booth:{$records->first()->id}";
+
+        $component = Livewire::test(ListExpressEvents::class)
+            ->set('filterYear', 2026)
+            ->set('filterMonth', 11)
+            ->call('setTab', 'janus')
+            ->call('toggleHppSelection', $firstKey)
+            ->assertSet('selectedHppRecords', [$firstKey])
+            ->call('selectAllVisibleHpp');
+        $this->assertCount(26, $component->get('selectedHppRecords'));
+
+        $component
+            ->call('changeHppPage', 'janus', 2)
+            ->assertSet('janusPage', 2)
+            ->call('toggleSelectCurrentPageHpp');
+        $this->assertCount(25, $component->get('selectedHppRecords'));
+
+        $component->call('deselectAllHpp')->assertSet('selectedHppRecords', []);
     }
 }

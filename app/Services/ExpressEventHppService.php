@@ -247,7 +247,8 @@ class ExpressEventHppService
                 'REOPENED',
                 ['hpp_status' => $oldStatus],
                 ['hpp_status' => ExpressEvent::HPP_CALCULATED],
-                "Event dibuka kembali untuk revisi: {$reason}"
+                "Event dibuka kembali untuk revisi: {$reason}",
+                $actor?->karyawan_id
             );
 
             return $lockedEvent;

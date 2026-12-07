@@ -186,12 +186,32 @@
                             <h3 class="text-sm font-bold text-gray-900 dark:text-white">Rincian Seluruh Catatan HPP Periode Ini</h3>
                             <p class="text-xs text-gray-500 dark:text-gray-400">Konsolidasi event Express dan rekap operasional Janus serta Golio</p>
                         </div>
+                        @if(auth()->user()?->isAdminOrSuperAdmin())
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="text-xs font-semibold text-primary-700 dark:text-primary-300">{{ count($selectedHppRecords) }} dipilih</span>
+                                <button wire:click="selectAllVisibleHpp" type="button" class="pm-btn pm-btn-secondary pm-btn-xs">Select All</button>
+                                <button wire:click="deselectAllHpp" type="button" class="pm-btn pm-btn-secondary pm-btn-xs">Deselect All</button>
+                                <select wire:model="bulkActionChoice" class="text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-white">
+                                    <option value="">Bulk Actions</option>
+                                    <option value="reopen">Reopen HPP</option>
+                                    <option value="fix">Set Fixed</option>
+                                    <option value="edit">Bulk Edit Catatan</option>
+                                    <option value="delete">Delete Selected</option>
+                                </select>
+                                <button wire:click="openSelectedBulkAction" type="button" class="pm-btn pm-btn-primary pm-btn-xs" @disabled(count($selectedHppRecords) === 0)>Jalankan</button>
+                            </div>
+                        @endif
                     </div>
 
                     <div class="overflow-x-auto">
                         <table class="w-full text-left border-collapse text-xs">
                             <thead>
                                 <tr class="bg-gray-50/75 dark:bg-gray-700/50 text-gray-700 dark:text-gray-300 border-b border-gray-200 dark:border-gray-700">
+                                    <th class="py-2.5 px-3 font-semibold text-center">
+                                        @if(auth()->user()?->isAdminOrSuperAdmin())
+                                            <input type="checkbox" aria-label="Pilih semua event di halaman ini" wire:click="toggleSelectCurrentPageHpp" @checked(count($this->getCurrentPageHppKeys()) > 0 && count(array_intersect($this->getCurrentPageHppKeys(), $selectedHppRecords)) === count($this->getCurrentPageHppKeys())) class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                                        @endif
+                                    </th>
                                     <th class="py-2.5 px-3 font-semibold">Cabang</th>
                                     <th class="py-2.5 px-3 font-semibold">Event / Rekap</th>
                                     <th class="py-2.5 px-3 font-semibold">Tanggal</th>
@@ -202,8 +222,16 @@
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-gray-100 dark:divide-gray-700/60">
-                                @forelse($this->consolidatedRecords as $item)
+                                @forelse($this->consolidatedPageRecords as $item)
                                     <tr class="hover:bg-gray-50/50 dark:hover:bg-gray-700/30">
+                                        <td class="py-2.5 px-3 text-center">
+                                            @if(auth()->user()?->isAdminOrSuperAdmin())
+                                                @php
+                                                    $hppSelectionKey = isset($item['hpp_id']) ? 'booth:' . $item['hpp_id'] : 'express:' . $item['event_id'];
+                                                @endphp
+                                                <input type="checkbox" aria-label="Pilih {{ $item['title'] }}" wire:click="toggleHppSelection('{{ $hppSelectionKey }}')" @checked(in_array($hppSelectionKey, $selectedHppRecords, true)) class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                                            @endif
+                                        </td>
                                         <td class="py-2.5 px-3 font-semibold">
                                             @if($item['type'] === 'Express')
                                                 <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300">Express</span>
@@ -229,14 +257,14 @@
                                             {{ $item['total_hpp'] }}
                                         </td>
                                         <td class="py-2.5 px-3 text-center">
-                                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300">
-                                                {{ $item['status'] }}
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold {{ $item['hpp_display_status'] === 'Fixed' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300' : ($item['hpp_display_status'] === 'Reopened' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300' : 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300') }}">
+                                                {{ $item['hpp_display_status'] }}
                                             </span>
                                         </td>
                                     </tr>
                                 @empty
                                     <tr>
-                                        <td colspan="7" class="py-6 text-center text-gray-400 text-xs">
+                                        <td colspan="8" class="py-6 text-center text-gray-400 text-xs">
                                             Belum ada catatan HPP pada periode ini.
                                         </td>
                                     </tr>
@@ -244,6 +272,15 @@
                             </tbody>
                         </table>
                     </div>
+                    @if($this->consolidatedRecords->count() > 25)
+                        <div class="flex items-center justify-between border-t border-gray-100 pt-3 text-xs dark:border-gray-700">
+                            <span class="text-gray-500">Halaman {{ $allPage }} dari {{ (int) ceil($this->consolidatedRecords->count() / 25) }} · {{ $this->consolidatedRecords->count() }} data</span>
+                            <div class="flex gap-2">
+                                <button wire:click="changeHppPage('all', {{ $allPage - 1 }})" type="button" class="pm-btn pm-btn-secondary pm-btn-xs" @disabled($allPage <= 1)>Sebelumnya</button>
+                                <button wire:click="changeHppPage('all', {{ $allPage + 1 }})" type="button" class="pm-btn pm-btn-secondary pm-btn-xs" @disabled($allPage >= ceil($this->consolidatedRecords->count() / 25))>Berikutnya</button>
+                            </div>
+                        </div>
+                    @endif
                 </div>
 
                 {{-- Information Guide --}}
@@ -255,7 +292,7 @@
                     <ul class="list-disc list-inside space-y-1 pl-1">
                         <li><strong>Photomate Express:</strong> Menggunakan tarif HPP per event. Satu event dapat menaungi multi-rekap sesi, dan satu rekap sesi dapat dialokasikan ke banyak event. Tarif HPP ditentukan per lembar untuk setiap event.</li>
                         <li><strong>Newspaper Janus & Golio:</strong> Menggunakan tarif HPP tetap per lembar cetak yang diinput langsung dari rekap sesi operasional yang telah disetujui (Approved).</li>
-                        <li><strong>Pengakuan Akuntansi:</strong> Seluruh nominal HPP yang dikonfirmasi diposting secara idempoten ke modul Akuntansi (Kategori Pengeluaran Persediaan / Biaya Pokok) sesuai tanggal operasional rekap sesi.</li>
+                        <li><strong>Pengakuan Akuntansi:</strong> HPP yang ditetapkan Fixed digunakan untuk analisis profitabilitas dan tidak membuat transaksi pengeluaran atau jurnal tambahan.</li>
                     </ul>
                 </div>
             </div>
@@ -269,6 +306,14 @@
                         <h3 class="text-base font-bold text-gray-900 dark:text-white">Daftar Event Express</h3>
                         <p class="text-xs text-gray-500 dark:text-gray-400">Pengelolaan HPP berbasis event dan alokasi lembar sesi Express</p>
                     </div>
+                    @if(auth()->user()?->isAdminOrSuperAdmin())
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-xs font-semibold text-primary-700 dark:text-primary-300">{{ count($selectedTableRecords) }} dipilih</span>
+                            <button wire:click="selectAllExpressRecords" type="button" class="pm-btn pm-btn-secondary pm-btn-xs">Select All</button>
+                            <button wire:click="deselectAllTableRecords" type="button" class="pm-btn pm-btn-secondary pm-btn-xs">Deselect All</button>
+                            <span class="text-[11px] text-gray-500 dark:text-gray-400">mengikuti filter aktif dan pagination</span>
+                        </div>
+                    @endif
                 </div>
 
                 {{-- Render the Filament Table for Express Events --}}
@@ -307,19 +352,24 @@
                             Atur Tarif Standar
                         </button>
 
-                        <button
-                            wire:click="bulkConfirmBooth('Janus')"
-                            type="button"
-                            class="pm-btn pm-btn-success pm-btn-xs"
-                        >
-                            <x-heroicon-m-check-badge class="w-4 h-4 mr-1.5" />
-                            Konfirmasi Semua yang Siap
-                        </button>
+                        @if(auth()->user()?->isAdminOrSuperAdmin())
+                            <button
+                                wire:click="bulkConfirmBooth('Janus')"
+                                type="button"
+                                class="pm-btn pm-btn-success pm-btn-xs"
+                            >
+                                <x-heroicon-m-check-badge class="w-4 h-4 mr-1.5" />
+                                Konfirmasi Semua yang Siap
+                            </button>
+                        @endif
                     </div>
                 </div>
 
+                @include('filament.resources.express-events.partials.hpp-bulk-toolbar')
+
                 {{-- Table Rekap Sesi Janus --}}
-                @include('filament.resources.express-events.partials.booth-table', ['records' => $this->janusRecords, 'boothType' => 'Janus'])
+                @include('filament.resources.express-events.partials.booth-table', ['records' => $this->janusPageRecords, 'totalRecords' => $this->janusRecords, 'boothType' => 'Janus'])
+                @include('filament.resources.express-events.partials.hpp-pagination', ['list' => 'janus', 'page' => $janusPage, 'total' => $this->janusRecords->count()])
             </div>
         @endif
 
@@ -352,19 +402,24 @@
                             Atur Tarif Standar
                         </button>
 
-                        <button
-                            wire:click="bulkConfirmBooth('Golio')"
-                            type="button"
-                            class="pm-btn pm-btn-success pm-btn-xs"
-                        >
-                            <x-heroicon-m-check-badge class="w-4 h-4 mr-1.5" />
-                            Konfirmasi Semua yang Siap
-                        </button>
+                        @if(auth()->user()?->isAdminOrSuperAdmin())
+                            <button
+                                wire:click="bulkConfirmBooth('Golio')"
+                                type="button"
+                                class="pm-btn pm-btn-success pm-btn-xs"
+                            >
+                                <x-heroicon-m-check-badge class="w-4 h-4 mr-1.5" />
+                                Konfirmasi Semua yang Siap
+                            </button>
+                        @endif
                     </div>
                 </div>
 
+                @include('filament.resources.express-events.partials.hpp-bulk-toolbar')
+
                 {{-- Table Rekap Sesi Golio --}}
-                @include('filament.resources.express-events.partials.booth-table', ['records' => $this->golioRecords, 'boothType' => 'Golio'])
+                @include('filament.resources.express-events.partials.booth-table', ['records' => $this->golioPageRecords, 'totalRecords' => $this->golioRecords, 'boothType' => 'Golio'])
+                @include('filament.resources.express-events.partials.hpp-pagination', ['list' => 'golio', 'page' => $golioPage, 'total' => $this->golioRecords->count()])
             </div>
         @endif
 
@@ -534,6 +589,55 @@
                             class="pm-btn pm-btn-primary pm-btn-sm"
                         >
                             Simpan Pengaturan
+                        </button>
+                    </div>
+                </div>
+            </div>
+        @endif
+
+        @if($activeBulkAction)
+            @php
+                $bulkTitles = ['reopen' => 'Reopen HPP', 'fix' => 'Set Fixed', 'edit' => 'Bulk Edit Catatan', 'delete' => 'Delete Selected'];
+            @endphp
+            <div class="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-gray-900/50 backdrop-blur-sm">
+                <div class="w-full max-w-xl space-y-4 rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl dark:border-gray-700 dark:bg-gray-800">
+                    <div class="flex items-start justify-between border-b border-gray-100 pb-3 dark:border-gray-700">
+                        <div>
+                            <h3 class="text-base font-bold text-gray-900 dark:text-white">{{ $bulkTitles[$activeBulkAction] ?? 'Bulk Action HPP' }}</h3>
+                            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ $this->selectedHppSummary() }}</p>
+                        </div>
+                        <button wire:click="closeSelectedBulkAction" type="button" class="text-gray-400 hover:text-gray-600" aria-label="Tutup">
+                            <x-heroicon-m-x-mark class="h-5 w-5" />
+                        </button>
+                    </div>
+
+                    @if($activeBulkAction === 'reopen')
+                        <div class="space-y-2">
+                            <p class="text-xs text-amber-700 dark:text-amber-300">Hanya HPP Fixed yang diproses. Event dengan posting keuangan historis akan dilewati; transaksi dan jurnal tidak dibatalkan.</p>
+                            <label for="hppBulkReason" class="block text-xs font-semibold text-gray-700 dark:text-gray-300">Alasan Reopen (wajib)</label>
+                            <textarea id="hppBulkReason" wire:model="bulkActionReason" rows="3" maxlength="1000" class="w-full rounded-lg border-gray-300 text-sm dark:border-gray-600 dark:bg-gray-700 dark:text-white" placeholder="Jelaskan alasan pembukaan kembali"></textarea>
+                        </div>
+                    @elseif($activeBulkAction === 'fix')
+                        <p class="text-sm text-gray-700 dark:text-gray-300">Setiap event akan divalidasi satu per satu. Event yang belum memenuhi persyaratan tetap berstatus Open dan hasil kegagalannya akan ditampilkan.</p>
+                    @elseif($activeBulkAction === 'edit')
+                        <div class="space-y-3">
+                            <label class="flex items-center gap-2 text-sm font-medium text-gray-800 dark:text-gray-200">
+                                <input type="checkbox" wire:model.live="bulkUpdateNotes" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                                Ubah Catatan Event
+                            </label>
+                            @if($bulkUpdateNotes)
+                                <textarea wire:model="bulkActionNotes" rows="4" maxlength="5000" class="w-full rounded-lg border-gray-300 text-sm dark:border-gray-600 dark:bg-gray-700 dark:text-white" placeholder="Catatan baru"></textarea>
+                            @endif
+                        </div>
+                    @else
+                        <p class="text-xs text-red-700 dark:text-red-300">Data dengan relasi Rekap Sesi, Invoice, snapshot HPP, atau transaksi keuangan akan ditolak. Penghapusan yang diizinkan hanya soft delete dan tidak menghapus audit maupun pencatatan keuangan.</p>
+                    @endif
+
+                    <div class="flex justify-end gap-2 border-t border-gray-100 pt-3 dark:border-gray-700">
+                        <button wire:click="closeSelectedBulkAction" type="button" class="pm-btn pm-btn-secondary pm-btn-sm">Batal</button>
+                        <button wire:click="executeSelectedBulkAction" type="button" class="pm-btn {{ $activeBulkAction === 'delete' ? 'pm-btn-danger' : 'pm-btn-primary' }} pm-btn-sm" wire:loading.attr="disabled" wire:target="executeSelectedBulkAction">
+                            <span wire:loading.remove wire:target="executeSelectedBulkAction">Konfirmasi</span>
+                            <span wire:loading wire:target="executeSelectedBulkAction">Memproses...</span>
                         </button>
                     </div>
                 </div>

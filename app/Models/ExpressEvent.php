@@ -201,6 +201,17 @@ class ExpressEvent extends Model
         return $this->hasMany(ExpressEventAuditLog::class, 'express_event_id')->orderByDesc('created_at');
     }
 
+    public function latestAuditLog(): HasOne
+    {
+        return $this->hasOne(ExpressEventAuditLog::class, 'express_event_id')->latestOfMany('id');
+    }
+
+    public function latestReopenAuditLog(): HasOne
+    {
+        return $this->hasOne(ExpressEventAuditLog::class, 'express_event_id')
+            ->ofMany(['id' => 'max'], fn ($query) => $query->where('action', 'REOPENED'));
+    }
+
     public function creator(): BelongsTo
     {
         return $this->belongsTo(Karyawan::class, 'created_by', 'karyawan_id');

@@ -18,6 +18,7 @@ use App\Models\SessionReport;
 use App\Services\ExpressEventAccountingService;
 use App\Services\ExpressEventAllocationService;
 use App\Services\ExpressEventHppService;
+use App\Services\HppBulkActionService;
 use App\Services\RekapPerbulanService;
 use App\Services\SessionReportFinancialService;
 use Carbon\Carbon;
@@ -594,7 +595,7 @@ class ExpressEventManagementTest extends TestCase
     // 4. ACCOUNTING INTEGRATION TESTS
     // ==========================================
 
-    public function test_17_post_hpp_to_accounting_creates_expense_financial_transaction(): void
+    public function test_17_confirmed_express_hpp_cannot_be_posted_as_financial_expense(): void
     {
         $recap = $this->createApprovedRecap('SR-ACC-POST', '2026-11-15', 50, 60, 2000000);
 
@@ -612,19 +613,23 @@ class ExpressEventManagementTest extends TestCase
         app(ExpressEventHppService::class)->confirmHpp($event, $this->superAdmin);
 
         $accountingService = app(ExpressEventAccountingService::class);
-        $transactions = $accountingService->postHpp($event, $this->superAdmin);
+        try {
+            $accountingService->postHpp($event, $this->superAdmin);
+            $this->fail('HPP Express tidak boleh menghasilkan transaksi pengeluaran.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('tidak dapat diposting', $exception->getMessage());
+        }
 
-        $this->assertCount(1, $transactions);
-        $this->assertSame(ExpressEvent::HPP_POSTED, $event->fresh()->hpp_status);
+        $this->assertSame(ExpressEvent::HPP_CONFIRMED, $event->fresh()->hpp_status);
+        $this->assertSame(0, FinancialTransaction::where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
 
-        $trx = $transactions[0];
-        $this->assertSame(FinancialTransaction::TYPE_EXPENSE, $trx->transaction_type);
-        $this->assertSame(300000, (int) $trx->amount); // 60 sheets * 5000
-        $this->assertSame(ExpressEventAccountingService::SOURCE_TYPE, $trx->source_type);
-        $this->assertSame("{$event->id}-2026-11", $trx->source_id);
+        app(ExpressEventHppService::class)->finalizeEvent($event->fresh(), $this->superAdmin);
+        $this->assertNotNull($event->fresh()->finalized_at);
+        $this->assertSame(300000, (int) $event->fresh()->latestHpp->total_hpp);
+        $this->assertSame(0, FinancialTransaction::where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
     }
 
-    public function test_18_posting_hpp_is_idempotent_no_duplicate_transactions(): void
+    public function test_18_repeated_legacy_post_calls_cannot_create_hpp_transactions(): void
     {
         $recap = $this->createApprovedRecap('SR-IDEMPOTENT', '2026-11-15', 50, 50, 1500000);
 
@@ -643,16 +648,20 @@ class ExpressEventManagementTest extends TestCase
 
         $accountingService = app(ExpressEventAccountingService::class);
 
-        // Post pertama
-        $accountingService->postHpp($event, $this->superAdmin);
-        $this->assertSame(1, FinancialTransaction::where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
+        for ($i = 0; $i < 2; $i++) {
+            try {
+                $accountingService->postHpp($event, $this->superAdmin);
+                $this->fail('HPP Express tidak boleh menghasilkan transaksi pengeluaran.');
+            } catch (\RuntimeException $exception) {
+                $this->assertStringContainsString('tidak dapat diposting', $exception->getMessage());
+            }
+        }
 
-        // Post kedua (idempotent)
-        $accountingService->postHpp($event, $this->superAdmin);
-        $this->assertSame(1, FinancialTransaction::where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
+        $this->assertSame(ExpressEvent::HPP_CONFIRMED, $event->fresh()->hpp_status);
+        $this->assertSame(0, FinancialTransaction::where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
     }
 
-    public function test_19_reopening_reverses_posted_accounting_transactions(): void
+    public function test_19_reopening_confirmed_event_does_not_create_financial_transactions(): void
     {
         $recap = $this->createApprovedRecap('SR-REVERSE', '2026-11-15', 50, 50, 1500000);
 
@@ -668,16 +677,12 @@ class ExpressEventManagementTest extends TestCase
         ]);
 
         app(ExpressEventHppService::class)->confirmHpp($event, $this->superAdmin);
-        app(ExpressEventAccountingService::class)->postHpp($event, $this->superAdmin);
-
-        $this->assertSame(1, FinancialTransaction::where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
-
         // Reopen event
         app(ExpressEventHppService::class)->reopenEvent($event, 'Revisi HPP', $this->superAdmin);
 
-        // Transaksi aktif harus 0 (di-soft-delete)
+        // Reopening changes only HPP workflow; it does not create an accounting entry.
         $this->assertSame(0, FinancialTransaction::where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
-        $this->assertSame(1, FinancialTransaction::withTrashed()->where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
+        $this->assertSame(0, FinancialTransaction::withTrashed()->where('source_type', ExpressEventAccountingService::SOURCE_TYPE)->count());
     }
 
     // ==========================================
@@ -701,6 +706,26 @@ class ExpressEventManagementTest extends TestCase
 
         app(ExpressEventHppService::class)->confirmHpp($event, $this->superAdmin);
 
+        $persediaan = FinancialParentCategory::firstOrCreate(
+            ['name' => 'Persediaan'],
+            ['is_active' => true]
+        );
+        $legacyHppCategory = FinancialCategory::firstOrCreate(
+            ['name' => 'HPP Express Legacy', 'transaction_type' => FinancialTransaction::TYPE_EXPENSE, 'parent_category_id' => $persediaan->id],
+            ['group_name' => 'Operasional', 'is_active' => true]
+        );
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 300000,
+            'category_id' => $legacyHppCategory->id,
+            'parent_category_id' => $persediaan->id,
+            'cabang_id' => $this->expressCabang->cabang_id,
+            'transaction_date' => '2026-11-10',
+            'source_type' => ExpressEventAccountingService::SOURCE_TYPE,
+            'source_id' => "{$event->id}-2026-11",
+            'description' => 'Legacy HPP Event posting',
+        ]);
+
         $service = app(RekapPerbulanService::class);
         $data = $service->getReportData(2026, 11);
 
@@ -709,6 +734,7 @@ class ExpressEventManagementTest extends TestCase
         $this->assertSame(300000, $expressRow['hpp']); // 60 * 5000
         $this->assertSame(1700000, $expressRow['nett_profit']);
         $this->assertFalse($expressRow['hpp_pending']);
+        $this->assertSame(0, $data['expense_matrix']['grand_total']);
     }
 
     public function test_21_rekap_perbulan_shows_pending_indicator_for_unconfirmed_event(): void
@@ -780,8 +806,8 @@ class ExpressEventManagementTest extends TestCase
 
         ExpressEvent::create([
             'event_name' => 'UI List Event',
-            'start_date' => '2026-11-10',
-            'end_date' => '2026-11-10',
+            'start_date' => now()->startOfMonth()->toDateString(),
+            'end_date' => now()->startOfMonth()->toDateString(),
         ]);
 
         \Livewire\Livewire::test(\App\Filament\Resources\ExpressEventResource\Pages\ListExpressEvents::class)
@@ -805,5 +831,150 @@ class ExpressEventManagementTest extends TestCase
         ])
             ->assertSuccessful()
             ->assertSee('UI View Event');
+    }
+
+    public function test_bulk_reopen_processes_only_fixed_express_events_and_keeps_snapshots(): void
+    {
+        $recap = $this->createApprovedRecap('SR-BULK-REOPEN', '2026-11-25', 50, 50, 1500000);
+        $fixed = ExpressEvent::create([
+            'event_name' => 'Bulk Fixed Event',
+            'start_date' => '2026-11-25',
+            'end_date' => '2026-11-25',
+            'hpp_rate_per_sheet' => 5000,
+        ]);
+        app(ExpressEventAllocationService::class)->syncAllocations($fixed, [
+            ['session_report_id' => $recap->id, 'allocated_sessions' => 50, 'allocated_sheets' => 50, 'allocated_revenue' => 1500000],
+        ]);
+        $snapshot = app(ExpressEventHppService::class)->confirmHpp($fixed, $this->superAdmin);
+        $open = ExpressEvent::create([
+            'event_name' => 'Bulk Open Event',
+            'start_date' => '2026-11-26',
+            'end_date' => '2026-11-26',
+        ]);
+
+        $result = app(HppBulkActionService::class)->run('reopen', ["express:{$fixed->id}", "express:{$open->id}"], $this->superAdmin, ['reason' => 'Perbaikan data event']);
+
+        $this->assertCount(1, $result['success']);
+        $this->assertCount(1, $result['failed']);
+        $this->assertSame(ExpressEvent::HPP_CALCULATED, $fixed->fresh()->hpp_status);
+        $this->assertDatabaseHas('express_event_hpp', ['id' => $snapshot->id, 'express_event_id' => $fixed->id]);
+        $this->assertDatabaseHas('express_event_audit_logs', [
+            'express_event_id' => $fixed->id,
+            'action' => 'REOPENED',
+            'user_id' => $this->superAdmin->karyawan_id,
+        ]);
+        $this->assertSame(0, FinancialTransaction::count());
+    }
+
+    public function test_bulk_set_fixed_validates_express_events_without_creating_financial_transactions(): void
+    {
+        $recap = $this->createApprovedRecap('SR-BULK-FIX', '2026-11-27', 50, 50, 1500000);
+        $valid = ExpressEvent::create([
+            'event_name' => 'Bulk Ready Event',
+            'start_date' => '2026-11-27',
+            'end_date' => '2026-11-27',
+            'hpp_rate_per_sheet' => 5000,
+        ]);
+        app(ExpressEventAllocationService::class)->syncAllocations($valid, [
+            ['session_report_id' => $recap->id, 'allocated_sessions' => 50, 'allocated_sheets' => 50, 'allocated_revenue' => 1500000],
+        ]);
+        $invalid = ExpressEvent::create([
+            'event_name' => 'Bulk Incomplete Event',
+            'start_date' => '2026-11-28',
+            'end_date' => '2026-11-28',
+        ]);
+
+        $result = app(HppBulkActionService::class)->run('fix', ["express:{$valid->id}", "express:{$invalid->id}"], $this->superAdmin);
+
+        $this->assertCount(1, $result['success']);
+        $this->assertCount(1, $result['failed']);
+        $this->assertSame(ExpressEvent::HPP_CONFIRMED, $valid->fresh()->hpp_status);
+        $this->assertSame(ExpressEvent::HPP_PENDING, $invalid->fresh()->hpp_status);
+        $this->assertSame(0, FinancialTransaction::count());
+    }
+
+    public function test_bulk_reopen_skips_event_with_historic_financial_posting(): void
+    {
+        $event = ExpressEvent::create([
+            'event_name' => 'Legacy Posted Event',
+            'start_date' => '2026-11-29',
+            'end_date' => '2026-11-29',
+            'hpp_status' => ExpressEvent::HPP_CONFIRMED,
+        ]);
+        $parent = \App\Models\FinancialParentCategory::firstOrCreate(['name' => 'Persediaan'], ['is_active' => true]);
+        $category = FinancialCategory::firstOrCreate(
+            ['name' => 'Bulk Legacy HPP', 'transaction_type' => FinancialTransaction::TYPE_EXPENSE, 'parent_category_id' => $parent->id],
+            ['group_name' => 'Operasional', 'is_active' => true]
+        );
+        $transaction = FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 123000,
+            'category_id' => $category->id,
+            'parent_category_id' => $parent->id,
+            'transaction_date' => '2026-11-29',
+            'source_type' => 'express_event_hpp',
+            'source_id' => (string) $event->id,
+            'description' => 'Legacy HPP transaction',
+        ]);
+
+        $result = app(HppBulkActionService::class)->run('reopen', ["express:{$event->id}"], $this->superAdmin, ['reason' => 'Reopen terkontrol']);
+
+        $this->assertCount(0, $result['success']);
+        $this->assertCount(1, $result['failed']);
+        $this->assertSame(ExpressEvent::HPP_CONFIRMED, $event->fresh()->hpp_status);
+        $this->assertNotSoftDeleted('financial_transactions', ['id' => $transaction->id]);
+    }
+
+    public function test_bulk_delete_refuses_express_event_with_recap_and_keeps_recap_data(): void
+    {
+        $recap = $this->createApprovedRecap('SR-BULK-DELETE', '2026-11-30', 40, 40, 1200000);
+        $event = ExpressEvent::create([
+            'event_name' => 'Linked Event',
+            'start_date' => '2026-11-30',
+            'end_date' => '2026-11-30',
+        ]);
+        app(ExpressEventAllocationService::class)->syncAllocations($event, [
+            ['session_report_id' => $recap->id, 'allocated_sessions' => 40, 'allocated_sheets' => 40, 'allocated_revenue' => 1200000],
+        ]);
+
+        $result = app(HppBulkActionService::class)->run('delete', ["express:{$event->id}"], $this->superAdmin);
+
+        $this->assertCount(0, $result['success']);
+        $this->assertCount(1, $result['failed']);
+        $this->assertNotSoftDeleted('express_events', ['id' => $event->id]);
+        $this->assertDatabaseHas('express_event_recaps', ['express_event_id' => $event->id, 'session_report_id' => $recap->id]);
+    }
+
+    public function test_bulk_delete_soft_deletes_only_unlinked_event_and_keeps_audit_log(): void
+    {
+        $event = ExpressEvent::create([
+            'event_name' => 'Unlinked Safe Delete Event',
+            'start_date' => '2026-12-01',
+            'end_date' => '2026-12-01',
+        ]);
+        \App\Models\ExpressEventAuditLog::record($event, 'CREATED', null, ['event_name' => $event->event_name], 'Fixture audit', $this->superAdmin->karyawan_id);
+
+        $result = app(HppBulkActionService::class)->run('delete', ["express:{$event->id}"], $this->superAdmin);
+
+        $this->assertCount(1, $result['success']);
+        $this->assertSoftDeleted('express_events', ['id' => $event->id]);
+        $this->assertDatabaseHas('express_event_audit_logs', ['express_event_id' => $event->id, 'notes' => 'Fixture audit']);
+    }
+
+    public function test_admin_select_all_express_respects_active_table_filters_and_deselects(): void
+    {
+        $this->actingAs($this->superAdmin);
+        $events = collect(range(1, 12))->map(fn (int $index): ExpressEvent => ExpressEvent::create([
+            'event_name' => "Selectable Express Event {$index}",
+            'start_date' => now()->startOfMonth()->toDateString(),
+            'end_date' => now()->startOfMonth()->toDateString(),
+        ]));
+
+        \Livewire\Livewire::test(\App\Filament\Resources\ExpressEventResource\Pages\ListExpressEvents::class)
+            ->call('setTab', 'express')
+            ->call('selectAllExpressRecords')
+            ->assertSet('selectedTableRecords', fn (array $selected): bool => count($selected) === 12 && in_array((string) $events->first()->id, $selected, true))
+            ->call('deselectAllTableRecords')
+            ->assertDispatched('deselectAllTableRecords');
     }
 }

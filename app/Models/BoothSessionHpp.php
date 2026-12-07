@@ -105,6 +105,17 @@ class BoothSessionHpp extends Model
         return $this->hasMany(BoothHppAuditLog::class, 'booth_session_hpp_id')->orderByDesc('id');
     }
 
+    public function latestAuditLog(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(BoothHppAuditLog::class, 'booth_session_hpp_id')->latestOfMany('id');
+    }
+
+    public function latestReopenAuditLog(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(BoothHppAuditLog::class, 'booth_session_hpp_id')
+            ->ofMany(['id' => 'max'], fn (Builder $query) => $query->where('action', 'reopened'));
+    }
+
     // ==========================================
     // Scopes
     // ==========================================

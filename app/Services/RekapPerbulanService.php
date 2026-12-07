@@ -473,6 +473,12 @@ class RekapPerbulanService
         // 2. Query transaksi pengeluaran
         $expenses = FinancialTransaction::query()
             ->where('financial_transactions.transaction_type', FinancialTransaction::TYPE_EXPENSE)
+            // Catatan HPP legacy berasal dari proses posting biaya produksi, bukan pembelian aktual.
+            // Writer HPP telah dinonaktifkan; keluarkan sumber lama dari tabel Expenses.
+            ->where(function ($query): void {
+                $query->whereNull('financial_transactions.source_type')
+                    ->orWhereNotIn('financial_transactions.source_type', ['booth_session_hpp', 'express_event_hpp']);
+            })
             ->whereBetween('financial_transactions.transaction_date', [$start->toDateString(), $end->toDateString()])
             ->leftJoin('cabang', 'cabang.cabang_id', '=', 'financial_transactions.cabang_id')
             ->leftJoin('financial_accounts', 'financial_accounts.id', '=', 'financial_transactions.account_id')
