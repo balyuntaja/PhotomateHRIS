@@ -501,16 +501,16 @@ class InvoiceSummaryDashboardTest extends TestCase
         $component = Livewire::test(ListInvoices::class)
             ->assertSee('Event 30 Hari ke Depan')
             ->assertSee('8 Event')
-            ->assertSeeHtml('data-testid="upcoming-events-list"')
+            ->assertSeeHtml('data-testid="upcoming-events-grid"')
             ->assertSeeHtml('data-testid="upcoming-service-filter"')
-            ->assertSeeHtml('divide-y divide-gray-100')
+            ->assertSeeHtml('grid-cols-1 gap-3 md:grid-cols-2')
             ->assertSeeInOrder([
                 '10 Okt 2026',
                 '5 hari lagi',
+                'Express Sewa',
                 'Agenda Event Ke-1',
                 'Klien Agenda 1',
                 'INV-AGENDA-001',
-                'Express Sewa',
                 'Belum Dibayar',
                 'Rp 2.600.000',
                 'Belum Terjadwal',

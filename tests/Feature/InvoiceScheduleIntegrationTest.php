@@ -440,15 +440,34 @@ class InvoiceScheduleIntegrationTest extends TestCase
             ->assertSee('Belum Terjadwal')
             ->assertSee('Buat Schedule')
             ->assertSeeHtml('href="' . InvoiceResource::getUrl('edit', ['record' => $invSewa->id]) . '"')
-            // Baris C: Express Sharing Profit Non-Invoice (aksen ungu + pendapatan/kesepakatan terkait)
+            // Card C: Express Sharing Profit Non-Invoice (aksen ungu + keterangan Sharing Profit sederhana tanpa nominal invoice)
             ->assertSeeHtml('data-service-type="express_sharing_profit"')
             ->assertSeeHtml('border-l-purple-500')
             ->assertSee('Bazar Sharing Profit Non-Invoice')
             ->assertSee('Mitra Bazar Malang')
             ->assertSee('Jadwal Non-Invoice')
-            ->assertSee('Rp 4.800.000')
+            ->assertSee('Sharing Profit')
+            ->assertDontSee('Rp 4.800.000')
             ->assertSee('Bagi hasil 65:35')
             ->assertSee('Garansi minimum omzet 5jt');
+
+        // Verifikasi spesifik pada HTML card non-invoice tidak ada nominal Rp 0 / nominal invoice
+        $renderedHtml = $component->html();
+        $cardStart = strpos($renderedHtml, 'data-service-type="express_sharing_profit"');
+        $this->assertNotFalse($cardStart);
+        $cardEnd = strpos($renderedHtml, '</article>', $cardStart);
+        $this->assertNotFalse($cardEnd);
+        $sharingCardHtml = substr($renderedHtml, $cardStart, $cardEnd - $cardStart + 10);
+        $this->assertStringContainsString('Sharing Profit', $sharingCardHtml);
+        $this->assertStringNotContainsString('Rp 0', $sharingCardHtml);
+        $this->assertStringNotContainsString('Rp 4.800.000', $sharingCardHtml);
+
+        // Modal detail event untuk Sharing Profit Non-Invoice tetap memuat informasi pendapatan & kesepakatan terkait
+        $component->call('openEventDetailModal', 'sch-' . $sharingSchedule->id)
+            ->assertSet('selectedUpcomingEventKey', 'sch-' . $sharingSchedule->id)
+            ->assertSeeHtml('data-testid="event-detail-modal"')
+            ->assertSee('Rp 4.800.000')
+            ->call('closeEventDetailModal');
 
         // Filter jenis layanan pada Event 30 Hari ke Depan bekerja interaktif tanpa merusak data
         $component->call('setUpcomingServiceFilter', Schedule::EXPRESS_SELF_RUN)
