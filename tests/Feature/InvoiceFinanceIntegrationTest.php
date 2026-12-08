@@ -291,6 +291,7 @@ class InvoiceFinanceIntegrationTest extends TestCase
         $this->actingAs($this->makeSuperAdmin());
 
         Livewire::test(ListInvoices::class)
+            ->call('setAllPeriods')
             ->assertCanSeeTableRecords([$terbaru, $tengah, $terlama], inOrder: true);
     }
 

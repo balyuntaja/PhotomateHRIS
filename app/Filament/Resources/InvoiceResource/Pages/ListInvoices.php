@@ -9,10 +9,12 @@ use App\Models\Karyawan;
 use App\Models\Schedule;
 use App\Services\InvoiceScheduleSyncService;
 use App\Services\InvoiceSummaryService;
+use App\Utils\MonthHelper;
 use App\Utils\RupiahHelper;
 use Filament\Actions;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ListRecords;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use RuntimeException;
@@ -51,6 +53,21 @@ class ListInvoices extends ListRecords
 
     public ?string $scheduleFormNotes = null;
 
+    public bool $showAllPeriods = false;
+
+    public ?int $summaryMonth = null;
+
+    public ?int $summaryYear = null;
+
+    public function mount(): void
+    {
+        parent::mount();
+
+        $today = app(InvoiceSummaryService::class)->today();
+        $this->summaryMonth ??= (int) $today->month;
+        $this->summaryYear ??= (int) $today->year;
+    }
+
     protected function getHeaderActions(): array
     {
         return [
@@ -63,6 +80,58 @@ class ListInvoices extends ListRecords
         $this->authorizeInvoiceAccess();
 
         $this->showAllUpcomingEvents = ! $this->showAllUpcomingEvents;
+    }
+
+    public function updatedSummaryMonth(mixed $value): void
+    {
+        $this->authorizeInvoiceAccess();
+
+        $month = (int) $value;
+        if ($month >= 1 && $month <= 12) {
+            $this->summaryMonth = $month;
+        }
+
+        $this->showAllPeriods = false;
+        $this->resetPage();
+    }
+
+    public function updatedSummaryYear(mixed $value): void
+    {
+        $this->authorizeInvoiceAccess();
+
+        $year = (int) $value;
+        if ($year > 0) {
+            $this->summaryYear = $year;
+        }
+
+        $this->showAllPeriods = false;
+        $this->resetPage();
+    }
+
+    public function updatedShowAllPeriods(): void
+    {
+        $this->authorizeInvoiceAccess();
+
+        $this->resetPage();
+    }
+
+    public function setAllPeriods(): void
+    {
+        $this->authorizeInvoiceAccess();
+
+        $this->showAllPeriods = true;
+        $this->resetPage();
+    }
+
+    public function selectCurrentPeriod(): void
+    {
+        $this->authorizeInvoiceAccess();
+
+        $today = app(InvoiceSummaryService::class)->today();
+        $this->summaryMonth = (int) $today->month;
+        $this->summaryYear = (int) $today->year;
+        $this->showAllPeriods = false;
+        $this->resetPage();
     }
 
     public function openStatusModal(string $status): void
@@ -248,6 +317,42 @@ class ListInvoices extends ListRecords
         );
     }
 
+    protected function getTableQuery(): ?Builder
+    {
+        $query = parent::getTableQuery();
+        if (! $query instanceof Builder) {
+            return null;
+        }
+
+        [$periodYear, $periodMonth] = $this->resolvedSummaryPeriod();
+
+        return app(InvoiceSummaryService::class)->applyInvoicePeriodFilter(
+            $query,
+            $periodYear,
+            $periodMonth,
+        );
+    }
+
+    /**
+     * @return array{0: int|null, 1: int|null}
+     */
+    protected function resolvedSummaryPeriod(): array
+    {
+        if ($this->showAllPeriods) {
+            return [null, null];
+        }
+
+        $today = app(InvoiceSummaryService::class)->today();
+        $year = ($this->summaryYear !== null && $this->summaryYear > 0)
+            ? (int) $this->summaryYear
+            : (int) $today->year;
+        $month = ($this->summaryMonth !== null && $this->summaryMonth >= 1 && $this->summaryMonth <= 12)
+            ? (int) $this->summaryMonth
+            : (int) $today->month;
+
+        return [$year, $month];
+    }
+
     /**
      * Ambil seluruh data ringkasan untuk dashboard halaman Invoices secara efisien.
      *
@@ -259,8 +364,15 @@ class ListInvoices extends ListRecords
         $today = $service->today();
         $endWindow = $today->copy()->addDays(InvoiceSummaryService::UPCOMING_DAYS);
 
+        [$periodYear, $periodMonth] = $this->resolvedSummaryPeriod();
+        $availableYears = $service->getAvailableInvoiceYears($today);
+        if ($periodYear !== null && ! array_key_exists($periodYear, $availableYears)) {
+            $availableYears[$periodYear] = $periodYear;
+            krsort($availableYears);
+        }
+
         $upcomingEvents = $service->getUpcomingEvents($today);
-        $paymentSummaryCards = $service->getPaymentStatusSummary();
+        $paymentSummaryCards = $service->getPaymentStatusSummary($periodYear, $periodMonth);
 
         $selectedStatusCard = null;
         $statusModalInvoices = collect();
@@ -273,6 +385,8 @@ class ListInvoices extends ListRecords
                 $this->selectedPaymentStatus,
                 $this->statusModalSearch,
                 $today,
+                $periodYear,
+                $periodMonth,
             );
         }
 
@@ -304,6 +418,15 @@ class ListInvoices extends ListRecords
             'showAllUpcomingEvents' => $this->showAllUpcomingEvents,
             'upcomingWindowLabel' => InvoiceSummaryService::formatEventDateRange($today, $endWindow),
             'paymentSummaryCards' => $paymentSummaryCards,
+            'monthOptions' => MonthHelper::getMonthOptions(),
+            'availableYears' => $availableYears,
+            'summaryMonth' => $periodMonth ?? (int) $today->month,
+            'summaryYear' => $periodYear ?? (int) $today->year,
+            'showAllPeriods' => $this->showAllPeriods,
+            'isCurrentPeriod' => ! $this->showAllPeriods
+                && $periodYear === (int) $today->year
+                && $periodMonth === (int) $today->month,
+            'activeSummaryPeriodLabel' => $service->formatSummaryPeriodLabel($periodYear, $periodMonth),
             'selectedPaymentStatus' => $this->selectedPaymentStatus,
             'selectedStatusCard' => $selectedStatusCard,
             'statusModalInvoices' => $statusModalInvoices,

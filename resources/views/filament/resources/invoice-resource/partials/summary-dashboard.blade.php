@@ -347,8 +347,83 @@
         @endif
     </section>
 
-    {{-- B. Section: Ringkasan Status Pembayaran (3 Kartu Sejajar & Interaktif) --}}
-    <section aria-label="Ringkasan Status Pembayaran" class="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+    {{-- B. Section: Filter Periode Bulanan & Ringkasan Status Pembayaran --}}
+    <section aria-label="Ringkasan Status Pembayaran" class="space-y-3">
+        {{-- Filter Periode Bulanan (Berdasarkan Tanggal Invoice) --}}
+        <div
+            data-testid="invoice-summary-period-bar"
+            class="flex flex-col gap-2.5 rounded-2xl border border-gray-200/90 bg-white px-4 py-2.5 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-gray-800 dark:bg-gray-900"
+        >
+            <div class="flex flex-wrap items-center gap-2">
+                <div class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-gray-100">
+                    <x-filament::icon icon="heroicon-m-funnel" class="h-4 w-4 text-primary-600 dark:text-primary-400" />
+                    <span>Ringkasan Invoice</span>
+                </div>
+
+                <span
+                    data-testid="active-summary-period-badge"
+                    class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {{ $showAllPeriods ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-700/60 dark:bg-indigo-950/40 dark:text-indigo-300' : 'border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-700/60 dark:bg-primary-950/40 dark:text-primary-300' }}"
+                >
+                    <x-filament::icon icon="heroicon-m-calendar-days" class="h-3.5 w-3.5 shrink-0" />
+                    <span>Periode: {{ $activeSummaryPeriodLabel }}</span>
+                </span>
+
+                <span class="hidden text-[11px] text-gray-400 lg:inline dark:text-gray-500">
+                    Berdasarkan Tanggal Invoice · Sinkron dengan tabel
+                </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+                <label for="invoice-summary-month" class="sr-only">Filter Bulan Invoice</label>
+                <select
+                    id="invoice-summary-month"
+                    wire:model.live="summaryMonth"
+                    data-testid="summary-month-select"
+                    aria-label="Filter Bulan Invoice"
+                    class="h-8 rounded-lg border border-gray-300 bg-white py-1 pr-7 pl-2.5 text-xs font-medium text-gray-800 shadow-xs transition-colors focus:border-primary-500 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 {{ $showAllPeriods ? 'opacity-65' : '' }}"
+                >
+                    @foreach ($monthOptions as $monthNumber => $monthLabel)
+                        <option value="{{ $monthNumber }}">{{ $monthLabel }}</option>
+                    @endforeach
+                </select>
+
+                <label for="invoice-summary-year" class="sr-only">Filter Tahun Invoice</label>
+                <select
+                    id="invoice-summary-year"
+                    wire:model.live="summaryYear"
+                    data-testid="summary-year-select"
+                    aria-label="Filter Tahun Invoice"
+                    class="h-8 rounded-lg border border-gray-300 bg-white py-1 pr-7 pl-2.5 text-xs font-medium text-gray-800 shadow-xs transition-colors focus:border-primary-500 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 {{ $showAllPeriods ? 'opacity-65' : '' }}"
+                >
+                    @foreach ($availableYears as $yearOption)
+                        <option value="{{ $yearOption }}">{{ $yearOption }}</option>
+                    @endforeach
+                </select>
+
+                <button
+                    type="button"
+                    wire:click="setAllPeriods"
+                    data-testid="summary-all-periods-btn"
+                    class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors {{ $showAllPeriods ? 'border-primary-600 bg-primary-600 text-white shadow-xs dark:border-primary-500 dark:bg-primary-500' : 'border-gray-300 bg-gray-50 text-gray-700 hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700' }}"
+                >
+                    <span>Semua Periode</span>
+                </button>
+
+                @if (! $isCurrentPeriod)
+                    <button
+                        type="button"
+                        wire:click="selectCurrentPeriod"
+                        data-testid="summary-current-period-btn"
+                        class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-600 transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+                    >
+                        <span>Bulan Ini</span>
+                    </button>
+                @endif
+            </div>
+        </div>
+
+        {{-- 3 Kartu Summary Status Pembayaran --}}
+        <div class="grid grid-cols-1 gap-3.5 md:grid-cols-3">
         @foreach ($paymentSummaryCards as $card)
             @php
                 $cardStyles = match ($card['theme']) {
@@ -424,6 +499,7 @@
                 </div>
             </button>
         @endforeach
+        </div>
     </section>
 
     {{-- C. Modal Daftar Invoice Berdasarkan Status Pembayaran --}}
@@ -455,6 +531,9 @@
                             </h3>
                             <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold {{ $statusBadgeClasses($selectedPaymentStatus) }}">
                                 {{ $selectedStatusCard['count'] ?? $statusModalInvoices->count() }} Invoice
+                            </span>
+                            <span class="inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                                {{ $activeSummaryPeriodLabel }}
                             </span>
                         </div>
 

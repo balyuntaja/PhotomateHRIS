@@ -546,15 +546,91 @@ class InvoiceSummaryService
     }
 
     /**
-     * Ringkasan jumlah dan nilai seluruh invoice berdasarkan 3 status pembayaran utama
-     * menggunakan satu query agregasi (tanpa query berulang per kartu).
-     * Invoice berstatus Draft maupun Dibatalkan tidak dihitung.
+     * Terapkan filter periode bulanan berdasarkan Tanggal Invoice (`invoice_date`).
+     * Jika $year atau $month bernilai null (mode Semua Periode), query tidak dibatasi tanggal.
+     */
+    public function applyInvoicePeriodFilter(
+        Builder $query,
+        ?int $year = null,
+        ?int $month = null
+    ): Builder {
+        if ($year === null || $month === null) {
+            return $query;
+        }
+
+        $safeYear = max(1, $year);
+        $safeMonth = max(1, min(12, $month));
+        $startOfMonth = Carbon::create($safeYear, $safeMonth, 1, 0, 0, 0, self::TIMEZONE)->startOfMonth();
+        $endOfMonth = $startOfMonth->copy()->endOfMonth();
+
+        return $query
+            ->whereDate('invoice_date', '>=', $startOfMonth->toDateString())
+            ->whereDate('invoice_date', '<=', $endOfMonth->toDateString());
+    }
+
+    /**
+     * Daftar tahun yang tersedia dari Tanggal Invoice pada database (plus tahun berjalan).
+     *
+     * @return array<int, int>
+     */
+    public function getAvailableInvoiceYears(?CarbonInterface $reference = null): array
+    {
+        $currentYear = (int) $this->today($reference)->year;
+
+        $years = Invoice::query()
+            ->whereNotNull('invoice_date')
+            ->select('invoice_date')
+            ->distinct()
+            ->pluck('invoice_date')
+            ->map(function (mixed $date): ?int {
+                if ($date instanceof CarbonInterface) {
+                    return (int) $date->year;
+                }
+
+                if (is_string($date) && preg_match('/^(\d{4})/', $date, $matches) === 1) {
+                    return (int) $matches[1];
+                }
+
+                return null;
+            })
+            ->filter(fn (?int $year): bool => $year !== null && $year > 0)
+            ->push($currentYear)
+            ->unique()
+            ->sortDesc()
+            ->values()
+            ->all();
+
+        $options = [];
+        foreach ($years as $year) {
+            $options[(int) $year] = (int) $year;
+        }
+
+        return $options;
+    }
+
+    /**
+     * Label periode aktif untuk UI ringkasan invoice.
+     */
+    public function formatSummaryPeriodLabel(?int $year = null, ?int $month = null): string
+    {
+        if ($year === null || $month === null) {
+            return 'Semua Periode';
+        }
+
+        return MonthHelper::formatPeriod(max(1, min(12, $month)), $year);
+    }
+
+    /**
+     * Ringkasan 3 kartu status pembayaran (Belum Dibayar, Sebagian Dibayar, Lunas)
+     * menggunakan satu query agregat database sesuai periode Tanggal Invoice yang dipilih.
      *
      * @return array<int, array<string, mixed>>
      */
-    public function getPaymentStatusSummary(): array
+    public function getPaymentStatusSummary(?int $year = null, ?int $month = null): array
     {
-        $rows = Invoice::query()
+        $query = $this->applyInvoicePeriodFilter(Invoice::query(), $year, $month);
+
+        $rows = $query
             ->selectRaw(
                 'status, '.
                 'COUNT(*) as invoice_count, '.
@@ -630,7 +706,9 @@ class InvoiceSummaryService
     public function getInvoicesByStatus(
         string $status,
         ?string $search = null,
-        ?CarbonInterface $reference = null
+        ?CarbonInterface $reference = null,
+        ?int $year = null,
+        ?int $month = null
     ): Collection {
         if (! in_array($status, self::SUMMARY_STATUSES, true)) {
             return collect();
@@ -639,7 +717,9 @@ class InvoiceSummaryService
         $today = $this->today($reference);
         $todayStr = $today->toDateString();
 
-        $invoices = Invoice::query()
+        $query = $this->applyInvoicePeriodFilter(Invoice::query(), $year, $month);
+
+        $invoices = $query
             ->select([
                 'id',
                 'invoice_number',

@@ -4539,6 +4539,11 @@ input:where([type='file']):focus {
   border-color: rgba(var(--gray-600), var(--tw-border-opacity, 1));
 }
 
+.border-indigo-200 {
+  --tw-border-opacity: 1;
+  border-color: rgb(199 210 254 / var(--tw-border-opacity, 1));
+}
+
 .border-orange-200 {
   --tw-border-opacity: 1;
   border-color: rgb(254 215 170 / var(--tw-border-opacity, 1));
@@ -5407,6 +5412,10 @@ input:where([type='file']):focus {
   padding-left: 0.25rem;
 }
 
+.pl-2\.5 {
+  padding-left: 0.625rem;
+}
+
 .pl-3 {
   padding-left: 0.75rem;
 }
@@ -5421,6 +5430,10 @@ input:where([type='file']):focus {
 
 .pr-3 {
   padding-right: 0.75rem;
+}
+
+.pr-7 {
+  padding-right: 1.75rem;
 }
 
 .ps-0 {
@@ -6764,6 +6777,10 @@ input:where([type='file']):focus {
   background-color: rgba(var(--primary-50), 0.5);
 }
 
+.hover\:bg-primary-50\/60:hover {
+  background-color: rgba(var(--primary-50), 0.6);
+}
+
 .hover\:bg-primary-500:hover {
   --tw-bg-opacity: 1;
   background-color: rgba(var(--primary-500), var(--tw-bg-opacity, 1));
@@ -6823,6 +6840,11 @@ input:where([type='file']):focus {
   color: rgba(var(--gray-700), 0.75);
 }
 
+.hover\:text-gray-900:hover {
+  --tw-text-opacity: 1;
+  color: rgba(var(--gray-900), var(--tw-text-opacity, 1));
+}
+
 .hover\:text-indigo-600:hover {
   --tw-text-opacity: 1;
   color: rgb(79 70 229 / var(--tw-text-opacity, 1));
@@ -6836,6 +6858,11 @@ input:where([type='file']):focus {
 .hover\:text-primary-600:hover {
   --tw-text-opacity: 1;
   color: rgba(var(--primary-600), var(--tw-text-opacity, 1));
+}
+
+.hover\:text-primary-700:hover {
+  --tw-text-opacity: 1;
+  color: rgba(var(--primary-700), var(--tw-text-opacity, 1));
 }
 
 .hover\:text-primary-800:hover {
@@ -7367,6 +7394,10 @@ input:where([type='file']):focus {
   border-color: rgba(var(--gray-800), 0.8);
 }
 
+.dark\:border-indigo-700\/60:is(.dark *) {
+  border-color: rgb(67 56 202 / 0.6);
+}
+
 .dark\:border-orange-800\/60:is(.dark *) {
   border-color: rgb(154 52 18 / 0.6);
 }
@@ -7386,6 +7417,10 @@ input:where([type='file']):focus {
 
 .dark\:border-primary-700\/40:is(.dark *) {
   border-color: rgba(var(--primary-700), 0.4);
+}
+
+.dark\:border-primary-700\/60:is(.dark *) {
+  border-color: rgba(var(--primary-700), 0.6);
 }
 
 .dark\:border-primary-800:is(.dark *) {
@@ -7753,6 +7788,10 @@ input:where([type='file']):focus {
 
 .dark\:bg-indigo-500\/15:is(.dark *) {
   background-color: rgb(99 102 241 / 0.15);
+}
+
+.dark\:bg-indigo-950\/40:is(.dark *) {
+  background-color: rgb(30 27 75 / 0.4);
 }
 
 .dark\:bg-orange-500\/15:is(.dark *) {
@@ -9256,6 +9295,10 @@ input:where([type='file']):focus {
 
   .lg\:block {
     display: block;
+  }
+
+  .lg\:inline {
+    display: inline;
   }
 
   .lg\:flex {

@@ -581,7 +581,7 @@ class InvoiceSummaryDashboardTest extends TestCase
             'person_in_charge' => 'PIC Uji',
             'event_date' => '2026-10-12',
             'event_end_date' => '2026-10-12',
-            'invoice_date' => '2026-09-05',
+            'invoice_date' => '2026-10-05',
             'due_date' => '2026-10-05',
             'subtotal' => 2599000,
             'discount' => 0,
