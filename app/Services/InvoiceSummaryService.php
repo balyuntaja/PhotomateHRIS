@@ -546,7 +546,7 @@ class InvoiceSummaryService
     }
 
     /**
-     * Terapkan filter periode bulanan berdasarkan Tanggal Invoice (`invoice_date`).
+     * Terapkan filter periode bulanan berdasarkan Tanggal Acara (`event_date`).
      * Jika $year atau $month bernilai null (mode Semua Periode), query tidak dibatasi tanggal.
      */
     public function applyInvoicePeriodFilter(
@@ -564,12 +564,12 @@ class InvoiceSummaryService
         $endOfMonth = $startOfMonth->copy()->endOfMonth();
 
         return $query
-            ->whereDate('invoice_date', '>=', $startOfMonth->toDateString())
-            ->whereDate('invoice_date', '<=', $endOfMonth->toDateString());
+            ->whereDate('event_date', '>=', $startOfMonth->toDateString())
+            ->whereDate('event_date', '<=', $endOfMonth->toDateString());
     }
 
     /**
-     * Daftar tahun yang tersedia dari Tanggal Invoice pada database (plus tahun berjalan).
+     * Daftar tahun yang tersedia dari Tanggal Acara pada database (plus tahun berjalan).
      *
      * @return array<int, int>
      */
@@ -578,10 +578,10 @@ class InvoiceSummaryService
         $currentYear = (int) $this->today($reference)->year;
 
         $years = Invoice::query()
-            ->whereNotNull('invoice_date')
-            ->select('invoice_date')
+            ->whereNotNull('event_date')
+            ->select('event_date')
             ->distinct()
-            ->pluck('invoice_date')
+            ->pluck('event_date')
             ->map(function (mixed $date): ?int {
                 if ($date instanceof CarbonInterface) {
                     return (int) $date->year;
@@ -622,7 +622,7 @@ class InvoiceSummaryService
 
     /**
      * Ringkasan 3 kartu status pembayaran (Belum Dibayar, Sebagian Dibayar, Lunas)
-     * menggunakan satu query agregat database sesuai periode Tanggal Invoice yang dipilih.
+     * menggunakan satu query agregat database sesuai periode Tanggal Acara yang dipilih.
      *
      * @return array<int, array<string, mixed>>
      */

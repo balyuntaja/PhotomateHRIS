@@ -349,7 +349,7 @@
 
     {{-- B. Section: Filter Periode Bulanan & Ringkasan Status Pembayaran --}}
     <section aria-label="Ringkasan Status Pembayaran" class="space-y-3">
-        {{-- Filter Periode Bulanan (Berdasarkan Tanggal Invoice) --}}
+        {{-- Filter Periode Bulanan (Berdasarkan Tanggal Acara) --}}
         <div
             data-testid="invoice-summary-period-bar"
             class="flex flex-col gap-2.5 rounded-2xl border border-gray-200/90 bg-white px-4 py-2.5 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-gray-800 dark:bg-gray-900"
@@ -369,17 +369,17 @@
                 </span>
 
                 <span class="hidden text-[11px] text-gray-400 lg:inline dark:text-gray-500">
-                    Berdasarkan Tanggal Invoice · Sinkron dengan tabel
+                    Berdasarkan Tanggal Acara · Sinkron dengan tabel
                 </span>
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
-                <label for="invoice-summary-month" class="sr-only">Filter Bulan Invoice</label>
+                <label for="invoice-summary-month" class="sr-only">Filter Bulan Acara</label>
                 <select
                     id="invoice-summary-month"
                     wire:model.live="summaryMonth"
                     data-testid="summary-month-select"
-                    aria-label="Filter Bulan Invoice"
+                    aria-label="Filter Bulan Acara"
                     class="h-8 rounded-lg border border-gray-300 bg-white py-1 pr-7 pl-2.5 text-xs font-medium text-gray-800 shadow-xs transition-colors focus:border-primary-500 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 {{ $showAllPeriods ? 'opacity-65' : '' }}"
                 >
                     @foreach ($monthOptions as $monthNumber => $monthLabel)
@@ -387,12 +387,12 @@
                     @endforeach
                 </select>
 
-                <label for="invoice-summary-year" class="sr-only">Filter Tahun Invoice</label>
+                <label for="invoice-summary-year" class="sr-only">Filter Tahun Acara</label>
                 <select
                     id="invoice-summary-year"
                     wire:model.live="summaryYear"
                     data-testid="summary-year-select"
-                    aria-label="Filter Tahun Invoice"
+                    aria-label="Filter Tahun Acara"
                     class="h-8 rounded-lg border border-gray-300 bg-white py-1 pr-7 pl-2.5 text-xs font-medium text-gray-800 shadow-xs transition-colors focus:border-primary-500 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 {{ $showAllPeriods ? 'opacity-65' : '' }}"
                 >
                     @foreach ($availableYears as $yearOption)

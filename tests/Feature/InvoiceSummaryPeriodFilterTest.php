@@ -47,7 +47,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $nov = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2026-NOV01',
             'event_name' => 'Event November',
-            'invoice_date' => '2026-11-28',
+            'invoice_date' => '2026-12-01',
+            'event_date' => '2026-11-28',
+            'event_end_date' => '2026-11-28',
             'total' => 1500000,
             'status' => 'Belum Dibayar',
         ]);
@@ -55,7 +57,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $decUnpaid = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2026-DEC01',
             'event_name' => 'Event Desember Belum',
-            'invoice_date' => '2026-12-01',
+            'invoice_date' => '2026-11-20',
+            'event_date' => '2026-12-01',
+            'event_end_date' => '2026-12-01',
             'total' => 2000000,
             'status' => 'Belum Dibayar',
         ]);
@@ -63,17 +67,21 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $decPartial = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2026-DEC02',
             'event_name' => 'Event Desember DP',
-            'invoice_date' => '2026-12-15',
+            'invoice_date' => '2026-12-02',
+            'event_date' => '2026-12-15',
+            'event_end_date' => '2026-12-15',
             'total' => 5000000,
             'down_payment' => 1500000,
-            'dp_date' => '2026-12-16',
+            'dp_date' => '2026-12-03',
             'status' => 'Sebagian Dibayar',
         ]);
 
         $decPaid = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2026-DEC03',
             'event_name' => 'Event Desember Lunas',
-            'invoice_date' => '2026-12-20',
+            'invoice_date' => '2026-12-05',
+            'event_date' => '2026-12-20',
+            'event_end_date' => '2026-12-20',
             'total' => 3200000,
             'status' => 'Lunas',
         ]);
@@ -81,7 +89,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $janNext = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2027-JAN01',
             'event_name' => 'Event Januari Depan',
-            'invoice_date' => '2027-01-05',
+            'invoice_date' => '2026-12-08',
+            'event_date' => '2027-01-05',
+            'event_end_date' => '2027-01-05',
             'total' => 4000000,
             'status' => 'Lunas',
         ]);
@@ -93,6 +103,7 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             ->assertSet('summaryMonth', 12)
             ->assertSet('summaryYear', 2026)
             ->assertSee('Periode: Desember 2026')
+            ->assertSee('Berdasarkan Tanggal Acara')
             ->assertCanSeeTableRecords([$decPaid, $decPartial, $decUnpaid])
             ->assertCanNotSeeTableRecords([$nov, $janNext]);
 
@@ -109,45 +120,44 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $this->assertSame(3200000, $cards['Lunas']['total_amount']);
     }
 
-    public function test_filter_periode_berdasarkan_tanggal_invoice_bukan_tanggal_acara_atau_jatuh_tempo(): void
+    public function test_filter_periode_berdasarkan_tanggal_acara_bukan_tanggal_invoice_atau_jatuh_tempo(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-12-10 10:00:00', 'Asia/Jakarta'));
 
-        // invoice_date November 2026, namun event_date dan due_date di Desember 2026
-        $invNovInvoiceDate = $this->makeInvoice([
-            'invoice_number' => 'INV-PMT-2026-DATE-NOV',
-            'event_name' => 'Acara Desember Terbit November',
-            'invoice_date' => '2026-11-25',
-            'event_date' => '2026-12-20',
-            'event_end_date' => '2026-12-20',
+        // event_date November 2026 (lintas bulan 30 Nov - 2 Des), invoice_date dan due_date di Desember 2026
+        $invNovEventDate = $this->makeInvoice([
+            'invoice_number' => 'INV-PMT-2026-EVT-NOV',
+            'event_name' => 'Acara November Terbit Desember',
+            'invoice_date' => '2026-12-01',
+            'event_date' => '2026-11-30',
+            'event_end_date' => '2026-12-02',
             'due_date' => '2026-12-18',
             'total' => 2400000,
             'status' => 'Belum Dibayar',
         ]);
 
-        // invoice_date Desember 2026, namun event_date dan due_date di Januari 2027
-        $invDecInvoiceDate = $this->makeInvoice([
-            'invoice_number' => 'INV-PMT-2026-DATE-DEC',
-            'event_name' => 'Acara Januari Terbit Desember',
-            'invoice_date' => '2026-12-05',
-            'event_date' => '2027-01-15',
-            'event_end_date' => '2027-01-15',
+        // event_date Desember 2026, namun invoice_date di November 2026 dan due_date di Januari 2027
+        $invDecEventDate = $this->makeInvoice([
+            'invoice_number' => 'INV-PMT-2026-EVT-DEC',
+            'event_name' => 'Acara Desember Terbit November',
+            'invoice_date' => '2026-11-25',
+            'event_date' => '2026-12-18',
+            'event_end_date' => '2026-12-18',
             'due_date' => '2027-01-10',
             'total' => 3500000,
             'down_payment' => 1000000,
-            'dp_date' => '2026-12-06',
+            'dp_date' => '2026-11-26',
             'status' => 'Sebagian Dibayar',
         ]);
 
         $this->actingAs($this->makeSuperAdmin());
 
-        // Default Desember 2026 hanya menghitung & menampilkan invDecInvoiceDate,
-        // namun Event 30 Hari ke Depan tetap menampilkan Acara Desember (berdasar event_date)
+        // Default Desember 2026 hanya menghitung & menampilkan invDecEventDate (tidak double-count event lintas bulan dari Nov)
         $component = Livewire::test(ListInvoices::class)
             ->assertSee('Periode: Desember 2026')
             ->assertSee('Acara Desember Terbit November')
-            ->assertCanSeeTableRecords([$invDecInvoiceDate])
-            ->assertCanNotSeeTableRecords([$invNovInvoiceDate]);
+            ->assertCanSeeTableRecords([$invDecEventDate])
+            ->assertCanNotSeeTableRecords([$invNovEventDate]);
 
         $decCards = collect($component->instance()->getDashboardViewData()['paymentSummaryCards'])->keyBy('status');
         $this->assertSame(0, $decCards['Belum Dibayar']['count']);
@@ -155,12 +165,12 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $this->assertSame(3500000, $decCards['Sebagian Dibayar']['total_amount']);
         $this->assertSame(2500000, $decCards['Sebagian Dibayar']['remaining_amount']);
 
-        // Pindah ke November 2026 langsung memperbarui kartu & tabel
+        // Pindah ke November 2026 langsung memperbarui kartu & tabel sesuai event_date November
         $component->set('summaryMonth', 11)
             ->set('summaryYear', 2026)
             ->assertSee('Periode: November 2026')
-            ->assertCanSeeTableRecords([$invNovInvoiceDate])
-            ->assertCanNotSeeTableRecords([$invDecInvoiceDate]);
+            ->assertCanSeeTableRecords([$invNovEventDate])
+            ->assertCanNotSeeTableRecords([$invDecEventDate]);
 
         $novCards = collect($component->instance()->getDashboardViewData()['paymentSummaryCards'])->keyBy('status');
         $this->assertSame(1, $novCards['Belum Dibayar']['count']);
@@ -175,7 +185,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $novUnpaid = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2026-NOV-U1',
             'event_name' => 'Gala Dinner Nov',
-            'invoice_date' => '2026-11-10',
+            'invoice_date' => '2026-12-01',
+            'event_date' => '2026-11-10',
+            'event_end_date' => '2026-11-10',
             'total' => 2000000,
             'status' => 'Belum Dibayar',
         ]);
@@ -183,7 +195,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $novPartial = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2026-NOV-P1',
             'event_name' => 'Expo Nov',
-            'invoice_date' => '2026-11-18',
+            'invoice_date' => '2026-12-01',
+            'event_date' => '2026-11-18',
+            'event_end_date' => '2026-11-18',
             'total' => 4500000,
             'down_payment' => 1500000,
             'status' => 'Sebagian Dibayar',
@@ -192,7 +206,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $decUnpaid = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2026-DEC-U1',
             'event_name' => 'Konser Des',
-            'invoice_date' => '2026-12-02',
+            'invoice_date' => '2026-11-15',
+            'event_date' => '2026-12-02',
+            'event_end_date' => '2026-12-02',
             'total' => 3000000,
             'status' => 'Belum Dibayar',
         ]);
@@ -200,7 +216,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $decPaid = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2026-DEC-L1',
             'event_name' => 'Wedding Des',
-            'invoice_date' => '2026-12-04',
+            'invoice_date' => '2026-11-20',
+            'event_date' => '2026-12-14',
+            'event_end_date' => '2026-12-14',
             'total' => 6000000,
             'status' => 'Lunas',
         ]);
@@ -208,7 +226,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $old2025Paid = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2025-L1',
             'event_name' => 'Event 2025',
-            'invoice_date' => '2025-07-12',
+            'invoice_date' => '2025-07-01',
+            'event_date' => '2025-07-12',
+            'event_end_date' => '2025-07-12',
             'total' => 2500000,
             'status' => 'Lunas',
         ]);
@@ -217,6 +237,8 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             'invoice_number' => 'INV-PMT-2026-DEC-DRF',
             'event_name' => 'Draft Des',
             'invoice_date' => '2026-12-05',
+            'event_date' => '2026-12-22',
+            'event_end_date' => '2026-12-22',
             'total' => 9900000,
             'status' => 'Draft',
         ]);
@@ -225,6 +247,8 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             'invoice_number' => 'INV-PMT-2026-NOV-CAN',
             'event_name' => 'Batal Nov',
             'invoice_date' => '2026-11-21',
+            'event_date' => '2026-11-25',
+            'event_end_date' => '2026-11-25',
             'total' => 8800000,
             'status' => 'Dibatalkan',
         ]);
@@ -279,23 +303,27 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             ->assertCanNotSeeTableRecords([$novUnpaid, $old2025Paid]);
     }
 
-    public function test_daftar_tahun_dinamis_dan_pilihan_bulan_januari_sampai_desember(): void
+    public function test_daftar_tahun_dinamis_diambil_dari_tanggal_acara_dan_pilihan_bulan_lengkap(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-12-08 10:00:00', 'Asia/Jakarta'));
 
-        // Data hanya ada di 2024 dan 2026 (2025 tidak ada)
+        // event_date di 2024 dan 2027, sedangkan invoice_date di 2025 & 2026 -> tahun tersedia harus berdasar event_date (2027, 2026 berjalan, 2024; 2025 tidak ada)
         $inv2024 = $this->makeInvoice([
             'invoice_number' => 'INV-PMT-2024-001',
             'event_name' => 'Festival 2024',
-            'invoice_date' => '2024-03-10',
+            'invoice_date' => '2025-01-05',
+            'event_date' => '2024-03-10',
+            'event_end_date' => '2024-03-10',
             'total' => 2750000,
             'status' => 'Lunas',
         ]);
 
-        $this->makeInvoice([
-            'invoice_number' => 'INV-PMT-2026-001',
-            'event_name' => 'Festival 2026',
+        $inv2027 = $this->makeInvoice([
+            'invoice_number' => 'INV-PMT-2027-001',
+            'event_name' => 'Festival 2027',
             'invoice_date' => '2026-12-01',
+            'event_date' => '2027-02-14',
+            'event_end_date' => '2027-02-14',
             'total' => 3100000,
             'status' => 'Belum Dibayar',
         ]);
@@ -303,7 +331,7 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $service = app(InvoiceSummaryService::class);
         $years = $service->getAvailableInvoiceYears();
 
-        $this->assertSame([2026 => 2026, 2024 => 2024], $years);
+        $this->assertSame([2027 => 2027, 2026 => 2026, 2024 => 2024], $years);
         $this->assertSame(MonthHelper::getMonthOptions(), [
             1 => 'Januari',
             2 => 'Februari',
@@ -322,6 +350,7 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $this->actingAs($this->makeSuperAdmin());
 
         $component = Livewire::test(ListInvoices::class)
+            ->assertSeeHtml('<option value="2027">2027</option>')
             ->assertSeeHtml('<option value="2026">2026</option>')
             ->assertSeeHtml('<option value="2024">2024</option>')
             ->assertDontSeeHtml('<option value="2025">2025</option>')
@@ -331,11 +360,18 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             ->set('summaryYear', 2024)
             ->set('summaryMonth', 3)
             ->assertSee('Periode: Maret 2024')
-            ->assertCanSeeTableRecords([$inv2024]);
+            ->assertCanSeeTableRecords([$inv2024])
+            ->assertCanNotSeeTableRecords([$inv2027]);
 
         $cards2024 = collect($component->instance()->getDashboardViewData()['paymentSummaryCards'])->keyBy('status');
         $this->assertSame(1, $cards2024['Lunas']['count']);
         $this->assertSame(2750000, $cards2024['Lunas']['total_amount']);
+
+        $component->set('summaryYear', 2027)
+            ->set('summaryMonth', 2)
+            ->assertSee('Periode: Februari 2027')
+            ->assertCanSeeTableRecords([$inv2027])
+            ->assertCanNotSeeTableRecords([$inv2024]);
     }
 
     public function test_interaksi_konsisten_dengan_filter_status_pencarian_dan_otorisasi(): void
@@ -346,7 +382,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             'invoice_number' => 'INV-PMT-2026-ALPHA',
             'client_name' => 'Alpha Konser Management',
             'event_name' => 'Konser Alpha',
-            'invoice_date' => '2026-11-10',
+            'invoice_date' => '2026-12-01',
+            'event_date' => '2026-11-10',
+            'event_end_date' => '2026-11-10',
             'total' => 2000000,
             'status' => 'Lunas',
         ]);
@@ -355,7 +393,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             'invoice_number' => 'INV-PMT-2026-BETA',
             'client_name' => 'Beta Wedding Organizer',
             'event_name' => 'Wedding Beta',
-            'invoice_date' => '2026-11-12',
+            'invoice_date' => '2026-12-02',
+            'event_date' => '2026-11-12',
+            'event_end_date' => '2026-11-12',
             'total' => 3000000,
             'status' => 'Lunas',
         ]);
@@ -364,7 +404,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             'invoice_number' => 'INV-PMT-2026-UNP',
             'client_name' => 'Unpaid Konser Organizer',
             'event_name' => 'Konser Unpaid',
-            'invoice_date' => '2026-11-15',
+            'invoice_date' => '2026-12-02',
+            'event_date' => '2026-11-15',
+            'event_end_date' => '2026-11-15',
             'total' => 1500000,
             'status' => 'Belum Dibayar',
         ]);
@@ -373,7 +415,9 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
             'invoice_number' => 'INV-PMT-2026-GAMMA',
             'client_name' => 'Gamma Konser Agency',
             'event_name' => 'Konser Gamma',
-            'invoice_date' => '2026-12-03',
+            'invoice_date' => '2026-11-15',
+            'event_date' => '2026-12-18',
+            'event_end_date' => '2026-12-18',
             'total' => 4000000,
             'status' => 'Lunas',
         ]);
