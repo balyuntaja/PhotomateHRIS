@@ -422,17 +422,17 @@ class InvoiceScheduleIntegrationTest extends TestCase
 
         $component = Livewire::test(ListInvoices::class)
             ->assertSee('3 Event')
-            // Card A: Express Self Run (indigo accent + Terjadwal + Invoice & Schedule link)
+            // Baris A: Express Self Run (aksen navy Photomate + Terjadwal + link Invoice & Schedule)
             ->assertSeeHtml('data-service-type="express_self_run"')
-            ->assertSeeHtml('border-l-indigo-500')
+            ->assertSeeHtml('border-l-primary-600')
             ->assertSee('Self Run Campus Expo')
             ->assertSee('INV-CARD-SR')
             ->assertSee('Rp 3.500.000')
-            ->assertSee('Terjadwal di CMS')
+            ->assertSee('Terjadwal')
             ->assertSeeHtml('href="' . ScheduleResource::getUrl('edit', ['record' => $invSelfRun->schedule->id]) . '"')
-            // Card B: Express Sewa (sky accent + Belum Terjadwal + Buat Schedule action)
+            // Baris B: Express Sewa (aksen cyan + Belum Terjadwal + Buat Schedule action)
             ->assertSeeHtml('data-service-type="express_sewa"')
-            ->assertSeeHtml('border-l-sky-500')
+            ->assertSeeHtml('border-l-cyan-500')
             ->assertSee('Sewa Gala Dinner')
             ->assertSee('INV-CARD-SW')
             ->assertSee('Sebagian Dibayar')
@@ -440,7 +440,7 @@ class InvoiceScheduleIntegrationTest extends TestCase
             ->assertSee('Belum Terjadwal')
             ->assertSee('Buat Schedule')
             ->assertSeeHtml('href="' . InvoiceResource::getUrl('edit', ['record' => $invSewa->id]) . '"')
-            // Card C: Express Sharing Profit Non-Invoice (purple accent + pendapatan/kesepakatan terkait)
+            // Baris C: Express Sharing Profit Non-Invoice (aksen ungu + pendapatan/kesepakatan terkait)
             ->assertSeeHtml('data-service-type="express_sharing_profit"')
             ->assertSeeHtml('border-l-purple-500')
             ->assertSee('Bazar Sharing Profit Non-Invoice')
@@ -449,6 +449,19 @@ class InvoiceScheduleIntegrationTest extends TestCase
             ->assertSee('Rp 4.800.000')
             ->assertSee('Bagi hasil 65:35')
             ->assertSee('Garansi minimum omzet 5jt');
+
+        // Filter jenis layanan pada Event 30 Hari ke Depan bekerja interaktif tanpa merusak data
+        $component->call('setUpcomingServiceFilter', Schedule::EXPRESS_SELF_RUN)
+            ->assertSee('Self Run Campus Expo')
+            ->assertDontSee('Sewa Gala Dinner')
+            ->assertDontSee('Bazar Sharing Profit Non-Invoice')
+            ->call('setUpcomingServiceFilter', Schedule::EXPRESS_SHARING_PROFIT)
+            ->assertSee('Bazar Sharing Profit Non-Invoice')
+            ->assertDontSee('Self Run Campus Expo')
+            ->call('setUpcomingServiceFilter', 'all')
+            ->assertSee('Self Run Campus Expo')
+            ->assertSee('Sewa Gala Dinner')
+            ->assertSee('Bazar Sharing Profit Non-Invoice');
 
         // Klik card untuk membuka modal detail event & verifikasi navigasi detail
         $component->call('openEventDetailModal', 'inv-' . $invSelfRun->id)
@@ -537,7 +550,7 @@ class InvoiceScheduleIntegrationTest extends TestCase
         Livewire::test(ListInvoices::class)
             ->assertSee('1 Event')
             ->assertSee('Event Self Run Geser Jadwal')
-            ->assertSee('24–25 Oktober 2026');
+            ->assertSee('24–25 Okt 2026');
     }
 
     public function test_13_14_15_event_lewat_30_hari_kembali_draft_hapus_invoice_aman_dan_kompatibilitas_data_lama(): void

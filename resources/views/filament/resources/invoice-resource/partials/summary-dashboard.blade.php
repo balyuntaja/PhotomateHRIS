@@ -1,6 +1,9 @@
 @php
     /**
      * @var \Illuminate\Support\Collection<int, array<string, mixed>> $upcomingEvents
+     * @var \Illuminate\Support\Collection<int, array<string, mixed>>|null $filteredUpcomingEvents
+     * @var string|null $upcomingServiceFilter
+     * @var bool|null $hasNonExpressUpcoming
      * @var int $upcomingPreviewLimit
      * @var bool $showAllUpcomingEvents
      * @var array<int, array<string, mixed>> $paymentSummaryCards
@@ -27,323 +30,363 @@
         };
     };
 
+    $paymentDotClass = static function (?string $status): string {
+        return match ($status) {
+            'Lunas' => 'bg-emerald-500',
+            'Sebagian Dibayar' => 'bg-blue-500',
+            'Belum Dibayar' => 'bg-orange-500',
+            default => 'bg-gray-400',
+        };
+    };
+
     $serviceTheme = static function (?string $expressType): array {
         return match ($expressType) {
             \App\Models\Schedule::EXPRESS_SELF_RUN => [
-                'card' => 'border-l-4 border-l-indigo-500 border-gray-200/90 hover:border-indigo-300 hover:bg-indigo-50/20 dark:border-gray-800 dark:border-l-indigo-500 dark:hover:border-indigo-500/60 dark:hover:bg-indigo-950/15',
-                'badge' => 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-600/20 dark:bg-indigo-500/15 dark:text-indigo-300 dark:ring-indigo-400/25',
+                'rowBorder' => 'border-l-2 border-l-primary-600 dark:border-l-primary-400',
+                'dot' => 'bg-primary-600 dark:bg-primary-400',
+                'text' => 'text-primary-700 dark:text-primary-300',
+                'badge' => 'bg-primary-50 text-primary-700 ring-1 ring-inset ring-primary-600/20 dark:bg-primary-500/15 dark:text-primary-300 dark:ring-primary-400/25',
                 'icon' => 'heroicon-m-cpu-chip',
-                'dateIcon' => 'text-indigo-500 dark:text-indigo-400',
-                'dateText' => 'text-indigo-700 dark:text-indigo-300',
-                'titleHover' => 'hover:text-indigo-600 dark:hover:text-indigo-400',
-                'amountText' => 'text-indigo-700 dark:text-indigo-300',
             ],
             \App\Models\Schedule::EXPRESS_SEWA => [
-                'card' => 'border-l-4 border-l-sky-500 border-gray-200/90 hover:border-sky-300 hover:bg-sky-50/20 dark:border-gray-800 dark:border-l-sky-500 dark:hover:border-sky-500/60 dark:hover:bg-sky-950/15',
-                'badge' => 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-600/20 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-400/25',
+                'rowBorder' => 'border-l-2 border-l-cyan-500 dark:border-l-cyan-400',
+                'dot' => 'bg-cyan-500 dark:bg-cyan-400',
+                'text' => 'text-cyan-700 dark:text-cyan-300',
+                'badge' => 'bg-cyan-50 text-cyan-700 ring-1 ring-inset ring-cyan-600/20 dark:bg-cyan-500/15 dark:text-cyan-300 dark:ring-cyan-400/25',
                 'icon' => 'heroicon-m-camera',
-                'dateIcon' => 'text-sky-500 dark:text-sky-400',
-                'dateText' => 'text-sky-700 dark:text-sky-300',
-                'titleHover' => 'hover:text-sky-600 dark:hover:text-sky-400',
-                'amountText' => 'text-sky-700 dark:text-sky-300',
             ],
             \App\Models\Schedule::EXPRESS_SHARING_PROFIT => [
-                'card' => 'border-l-4 border-l-purple-500 border-gray-200/90 hover:border-purple-300 hover:bg-purple-50/20 dark:border-gray-800 dark:border-l-purple-500 dark:hover:border-purple-500/60 dark:hover:bg-purple-950/15',
+                'rowBorder' => 'border-l-2 border-l-purple-500 dark:border-l-purple-400',
+                'dot' => 'bg-purple-500 dark:bg-purple-400',
+                'text' => 'text-purple-700 dark:text-purple-300',
                 'badge' => 'bg-purple-50 text-purple-700 ring-1 ring-inset ring-purple-600/20 dark:bg-purple-500/15 dark:text-purple-300 dark:ring-purple-400/25',
                 'icon' => 'heroicon-m-chart-pie',
-                'dateIcon' => 'text-purple-500 dark:text-purple-400',
-                'dateText' => 'text-purple-700 dark:text-purple-300',
-                'titleHover' => 'hover:text-purple-600 dark:hover:text-purple-400',
-                'amountText' => 'text-purple-700 dark:text-purple-300',
             ],
             default => [
-                'card' => 'border-l-4 border-l-slate-400 border-gray-200/90 hover:border-primary-300 hover:bg-primary-50/20 dark:border-gray-800 dark:border-l-slate-500 dark:hover:border-primary-500/50 dark:hover:bg-gray-800/70',
-                'badge' => 'bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-500/20 dark:bg-slate-700/40 dark:text-slate-300 dark:ring-slate-500/30',
+                'rowBorder' => 'border-l-2 border-l-gray-300 dark:border-l-gray-600',
+                'dot' => 'bg-gray-400 dark:bg-gray-500',
+                'text' => 'text-gray-600 dark:text-gray-300',
+                'badge' => 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-500/20 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-600/30',
                 'icon' => 'heroicon-m-calendar-days',
-                'dateIcon' => 'text-primary-500 dark:text-primary-400',
-                'dateText' => 'text-primary-700 dark:text-primary-300',
-                'titleHover' => 'hover:text-primary-600 dark:hover:text-primary-400',
-                'amountText' => 'text-primary-700 dark:text-white',
             ],
         };
     };
 
     $previewLimit = $upcomingPreviewLimit ?? 6;
     $isExpanded = $showAllUpcomingEvents ?? false;
+    $activeServiceFilter = $upcomingServiceFilter ?? 'all';
     $totalUpcomingCount = $upcomingEvents->count();
-    $hasMoreUpcomingEvents = $totalUpcomingCount > $previewLimit;
+    $scopedUpcomingEvents = $filteredUpcomingEvents ?? $upcomingEvents;
+    $filteredUpcomingCount = $scopedUpcomingEvents->count();
+    $hasMoreUpcomingEvents = $filteredUpcomingCount > $previewLimit;
     $visibleUpcomingEvents = ($hasMoreUpcomingEvents && ! $isExpanded)
-        ? $upcomingEvents->take($previewLimit)
-        : $upcomingEvents;
+        ? $scopedUpcomingEvents->take($previewLimit)
+        : $scopedUpcomingEvents;
+
+    $serviceFilterOptions = [
+        [
+            'key' => 'all',
+            'label' => 'Semua',
+            'dot' => null,
+        ],
+        [
+            'key' => \App\Models\Schedule::EXPRESS_SELF_RUN,
+            'label' => 'Express Self Run',
+            'dot' => 'bg-primary-600 dark:bg-primary-400',
+        ],
+        [
+            'key' => \App\Models\Schedule::EXPRESS_SEWA,
+            'label' => 'Express Sewa',
+            'dot' => 'bg-cyan-500 dark:bg-cyan-400',
+        ],
+        [
+            'key' => \App\Models\Schedule::EXPRESS_SHARING_PROFIT,
+            'label' => 'Express Sharing Profit',
+            'dot' => 'bg-purple-500 dark:bg-purple-400',
+        ],
+    ];
+
+    if ($hasNonExpressUpcoming ?? false) {
+        $serviceFilterOptions[] = [
+            'key' => 'non_express',
+            'label' => 'Lainnya',
+            'dot' => 'bg-gray-400',
+        ];
+    }
 @endphp
 
 <div class="space-y-5" data-testid="invoice-summary-dashboard">
-    {{-- A. Section: Event 30 Hari ke Depan (Compact Event Cards) --}}
+    {{-- A. Section: Event 30 Hari ke Depan (Minimalist Business Event List) --}}
     <section
         aria-labelledby="upcoming-events-heading"
-        class="rounded-2xl border border-gray-200/80 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900"
+        class="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900"
     >
-        {{-- Header Section (Ringkas) --}}
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5 sm:px-5 dark:border-gray-800">
-            <div class="flex items-center gap-2.5">
-                <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary-50 text-primary-600 ring-1 ring-inset ring-primary-200/70 dark:bg-primary-500/15 dark:text-primary-300 dark:ring-primary-500/30">
-                    <x-filament::icon icon="heroicon-o-calendar-days" class="h-4 w-4" />
+        {{-- Header Section Minimalis --}}
+        <div class="flex flex-col gap-3 border-b border-gray-100 px-4 py-3.5 sm:px-5 lg:flex-row lg:items-center lg:justify-between dark:border-gray-800">
+            <div class="min-w-0">
+                <div class="flex flex-wrap items-baseline gap-2">
+                    <h2 id="upcoming-events-heading" class="text-[15px] font-semibold tracking-tight text-gray-900 dark:text-white">
+                        Event 30 Hari ke Depan
+                    </h2>
+                    <span class="text-xs text-gray-300 dark:text-gray-600">·</span>
+                    <span class="text-xs font-medium tabular-nums text-gray-600 dark:text-gray-300">
+                        {{ $totalUpcomingCount }} Event
+                    </span>
                 </div>
-
-                <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                        <h2 id="upcoming-events-heading" class="text-sm font-semibold tracking-tight text-gray-900 sm:text-base dark:text-white">
-                            Event 30 Hari ke Depan
-                        </h2>
-                        <span class="inline-flex items-center rounded-full bg-primary-50 px-2 py-0.5 text-[11px] font-semibold text-primary-700 ring-1 ring-inset ring-primary-600/15 dark:bg-primary-500/15 dark:text-primary-300 dark:ring-primary-400/25">
-                            {{ $totalUpcomingCount }} Event
-                        </span>
-                    </div>
-                    <p class="text-[11px] text-gray-500 dark:text-gray-400">
-                        Periode {{ $upcomingWindowLabel }} · Terintegrasi dengan CMS Schedules
-                    </p>
-                </div>
+                <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                    Periode {{ $upcomingWindowLabel }} · Terintegrasi dengan CMS Schedules
+                </p>
             </div>
 
-            {{-- Legenda Ringkas Jenis Layanan --}}
-            <div class="flex flex-wrap items-center gap-1 text-[10.5px] font-medium">
-                <span class="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-indigo-700 ring-1 ring-inset ring-indigo-600/20 dark:bg-indigo-500/15 dark:text-indigo-300">
-                    <span class="h-1.5 w-1.5 rounded-full bg-indigo-500"></span>
-                    Express Self Run
-                </span>
-                <span class="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-sky-700 ring-1 ring-inset ring-sky-600/20 dark:bg-sky-500/15 dark:text-sky-300">
-                    <span class="h-1.5 w-1.5 rounded-full bg-sky-500"></span>
-                    Express Sewa
-                </span>
-                <span class="inline-flex items-center gap-1 rounded-full bg-purple-50 px-2 py-0.5 text-purple-700 ring-1 ring-inset ring-purple-600/20 dark:bg-purple-500/15 dark:text-purple-300">
-                    <span class="h-1.5 w-1.5 rounded-full bg-purple-500"></span>
-                    Express Sharing Profit
-                </span>
+            {{-- Filter & Indikator Jenis Layanan --}}
+            <div
+                role="group"
+                aria-label="Filter jenis layanan event"
+                data-testid="upcoming-service-filter"
+                class="inline-flex flex-wrap items-center gap-0.5 self-start rounded-lg border border-gray-200/80 bg-gray-50/90 p-0.5 lg:self-auto dark:border-gray-800 dark:bg-gray-800/70"
+            >
+                @foreach ($serviceFilterOptions as $filterOption)
+                    @php
+                        $isFilterActive = $activeServiceFilter === $filterOption['key'];
+                    @endphp
+                    <button
+                        type="button"
+                        wire:click="setUpcomingServiceFilter('{{ $filterOption['key'] }}')"
+                        data-service-filter="{{ $filterOption['key'] }}"
+                        @class([
+                            'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors',
+                            'bg-white font-medium text-gray-900 ring-1 ring-gray-200/80 dark:bg-gray-900 dark:text-white dark:ring-gray-700' => $isFilterActive,
+                            'font-normal text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200' => ! $isFilterActive,
+                        ])
+                    >
+                        @if ($filterOption['dot'])
+                            <span class="h-1.5 w-1.5 shrink-0 rounded-full {{ $filterOption['dot'] }}"></span>
+                        @endif
+                        <span>{{ $filterOption['label'] }}</span>
+                    </button>
+                @endforeach
             </div>
         </div>
 
         @if ($upcomingEvents->isEmpty())
-            <div class="flex flex-col items-center justify-center px-4 py-6 text-center sm:px-5">
-                <div class="mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-gray-50 text-gray-400 ring-1 ring-inset ring-gray-200/70 dark:bg-gray-800/80 dark:text-gray-500 dark:ring-gray-700/60">
-                    <x-filament::icon icon="heroicon-o-calendar-days" class="h-4 w-4" />
-                </div>
-                <p class="text-sm font-semibold text-gray-900 dark:text-gray-100">
+            <div class="px-4 py-8 text-center sm:px-5">
+                <p class="text-sm font-medium text-gray-900 dark:text-gray-100">
                     Tidak ada event dalam 30 hari ke depan
                 </p>
-                <p class="mt-0.5 max-w-md text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                <p class="mx-auto mt-1 max-w-md text-xs text-gray-500 dark:text-gray-400">
                     Belum ada jadwal acara aktif pada rentang {{ $upcomingWindowLabel }} dari modul Invoice maupun CMS Schedules.
                 </p>
             </div>
-        @else
-            <div class="p-3 sm:p-4">
-                <div
-                    data-testid="upcoming-events-grid"
-                    class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+        @elseif ($visibleUpcomingEvents->isEmpty())
+            <div class="flex flex-col items-center justify-center gap-2 px-4 py-7 text-center sm:px-5">
+                <p class="text-sm font-medium text-gray-800 dark:text-gray-200">
+                    Tidak ada event untuk jenis layanan yang dipilih
+                </p>
+                <button
+                    type="button"
+                    wire:click="setUpcomingServiceFilter('all')"
+                    class="cursor-pointer text-xs font-medium text-primary-700 underline-offset-2 hover:underline dark:text-primary-300"
                 >
-                    @foreach ($visibleUpcomingEvents as $event)
-                        @php
-                            $theme = $serviceTheme($event['express_service_type'] ?? null);
-                            $isSharingProfit = ($event['express_service_type'] ?? null) === \App\Models\Schedule::EXPRESS_SHARING_PROFIT;
-                            $sharingInfo = $event['sharing_profit_info'] ?? ['has_info' => false];
-                        @endphp
+                    Tampilkan semua layanan
+                </button>
+            </div>
+        @else
+            {{-- Header Kolom Desktop --}}
+            <div
+                aria-hidden="true"
+                class="hidden border-b border-gray-100 bg-gray-50/50 px-5 py-2 text-[11px] font-medium tracking-wider text-gray-400 uppercase lg:grid lg:grid-cols-[136px_minmax(0,1.7fr)_165px_200px_118px_auto] lg:items-center lg:gap-x-4 dark:border-gray-800 dark:bg-gray-800/30 dark:text-gray-500"
+            >
+                <span>Tanggal</span>
+                <span>Informasi Event</span>
+                <span>Jenis Layanan</span>
+                <span>Pembayaran</span>
+                <span>CMS</span>
+                <span class="text-right">Aksi</span>
+            </div>
 
-                        <article
-                            x-data
-                            x-on:click="if (!$event.target.closest('a, button')) $wire.openEventDetailModal('{{ $event['event_key'] }}')"
-                            data-upcoming-event="{{ $event['invoice_number'] ?? $event['event_key'] }}"
-                            data-service-type="{{ $event['express_service_type'] ?? 'non_express' }}"
-                            data-schedule-status="{{ $event['has_schedule'] ? 'scheduled' : 'unscheduled' }}"
-                            class="group relative flex cursor-pointer flex-col justify-between rounded-xl border bg-white p-3 shadow-sm transition-all duration-150 hover:shadow-md dark:bg-gray-900 {{ $theme['card'] }}"
-                        >
-                            <div class="min-w-0">
-                                {{-- Baris 1: Jenis Layanan, Status Jadwal CMS, & Waktu Menuju Event --}}
-                                <div class="flex flex-wrap items-center justify-between gap-1">
-                                    <div class="flex min-w-0 flex-wrap items-center gap-1">
-                                        <span class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap {{ $theme['badge'] }}">
-                                            <x-filament::icon :icon="$theme['icon']" class="h-2.5 w-2.5 shrink-0" />
-                                            <span>{{ $event['service_type_label'] }}</span>
-                                        </span>
+            {{-- Compact Event List --}}
+            <div
+                data-testid="upcoming-events-list"
+                class="divide-y divide-gray-100 dark:divide-gray-800"
+            >
+                @foreach ($visibleUpcomingEvents as $event)
+                    @php
+                        $theme = $serviceTheme($event['express_service_type'] ?? null);
+                        $isSharingProfit = ($event['express_service_type'] ?? null) === \App\Models\Schedule::EXPRESS_SHARING_PROFIT;
+                        $sharingInfo = $event['sharing_profit_info'] ?? ['has_info' => false];
+                        $displayDateLabel = $event['compact_date_label'] ?? $event['event_date_label'];
+                        $clientDisplay = filled($event['client_name'])
+                            ? $event['client_name']
+                            : ($isSharingProfit ? 'Mitra Sharing Profit' : '-');
+                    @endphp
 
-                                        @if ($event['has_schedule'])
-                                            <span class="inline-flex items-center gap-0.5 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-emerald-700 ring-1 ring-inset ring-emerald-600/20 dark:bg-emerald-500/15 dark:text-emerald-300">
-                                                <x-filament::icon icon="heroicon-m-check-circle" class="h-2.5 w-2.5 shrink-0" />
-                                                <span>Terjadwal di CMS</span>
-                                            </span>
-                                        @else
-                                            <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-amber-700 ring-1 ring-inset ring-amber-600/20 dark:bg-amber-500/15 dark:text-amber-300">
-                                                <x-filament::icon icon="heroicon-m-clock" class="h-2.5 w-2.5 shrink-0" />
-                                                <span>Belum Terjadwal</span>
-                                            </span>
-                                        @endif
-                                    </div>
-
-                                    <span @class([
-                                        'inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap',
-                                        'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/20 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-400/25' => $event['is_urgent'],
-                                        'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300' => ! $event['is_urgent'],
-                                    ])>
-                                        {{ $event['relative_day_label'] }}
-                                    </span>
-                                </div>
-
-                                {{-- Baris 2: Tanggal Acara --}}
-                                <div class="mt-1.5 flex items-center gap-1 text-[11px] font-semibold {{ $theme['dateText'] }}">
-                                    <x-filament::icon icon="heroicon-m-calendar" class="h-3 w-3 shrink-0 {{ $theme['dateIcon'] }}" />
-                                    <span class="truncate">{{ $event['event_date_label'] }}</span>
-                                </div>
-
-                                {{-- Baris 3: Nama Event, Client Name, & Invoice Number --}}
-                                <div class="mt-1 min-w-0">
-                                    <button
-                                        type="button"
-                                        wire:click="openEventDetailModal('{{ $event['event_key'] }}')"
-                                        title="{{ $event['event_name'] }}"
-                                        class="line-clamp-2 w-full cursor-pointer text-left text-[13.5px] leading-snug font-bold tracking-tight break-words text-gray-900 transition-colors duration-150 focus:outline-none dark:text-white {{ $theme['titleHover'] }}"
-                                    >
-                                        {{ $event['event_name'] }}
-                                    </button>
-
-                                    <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                                        <span class="max-w-full truncate font-medium text-gray-700 dark:text-gray-300">
-                                            {{ filled($event['client_name']) ? $event['client_name'] : ($isSharingProfit ? 'Mitra Sharing Profit' : '-') }}
-                                        </span>
-
-                                        <span class="text-gray-300 dark:text-gray-600">·</span>
-
-                                        @if (filled($event['invoice_number']))
-                                            <span class="max-w-full truncate font-mono text-[10.5px] text-gray-400 dark:text-gray-500">
-                                                {{ $event['invoice_number'] }}
-                                            </span>
-                                        @elseif ($isSharingProfit)
-                                            <span class="truncate text-[10.5px] italic text-purple-600/80 dark:text-purple-400/80">
-                                                Jadwal Non-Invoice
-                                            </span>
-                                        @else
-                                            <span class="truncate text-[10.5px] text-gray-400 dark:text-gray-500">
-                                                Jadwal CMS
-                                            </span>
-                                        @endif
-                                    </div>
-                                </div>
-
-                                {{-- Info Pendapatan / Kesepakatan Khusus Express Sharing Profit (Jika Tersedia) --}}
-                                @if ($isSharingProfit && ($sharingInfo['has_info'] ?? false))
-                                    <div class="mt-1.5 rounded-md border border-purple-200/70 bg-purple-50/50 px-2 py-1 text-[10.5px] leading-tight text-purple-900 dark:border-purple-700/40 dark:bg-purple-950/30 dark:text-purple-200">
-                                        @if (filled($sharingInfo['formatted_revenue'] ?? null) && ! $event['has_invoice'])
-                                            <p class="truncate font-semibold">
-                                                {{ $sharingInfo['revenue_label'] }}: {{ $sharingInfo['formatted_revenue'] }}
-                                            </p>
-                                        @endif
-                                        @if (filled($sharingInfo['agreement_info'] ?? null))
-                                            <p class="line-clamp-1 text-[10.5px] text-purple-700 dark:text-purple-300" title="{{ $sharingInfo['agreement_info'] }}">
-                                                {{ $sharingInfo['agreement_info'] }}
-                                            </p>
-                                        @endif
-                                    </div>
-                                @endif
+                    <article
+                        x-data
+                        x-on:click="if (!$event.target.closest('a, button')) $wire.openEventDetailModal('{{ $event['event_key'] }}')"
+                        data-upcoming-event="{{ $event['invoice_number'] ?? $event['event_key'] }}"
+                        data-service-type="{{ $event['express_service_type'] ?? 'non_express' }}"
+                        data-schedule-status="{{ $event['has_schedule'] ? 'scheduled' : 'unscheduled' }}"
+                        class="group cursor-pointer px-4 py-2.5 transition-colors hover:bg-gray-50/70 sm:px-5 dark:hover:bg-gray-800/40 {{ $theme['rowBorder'] }}"
+                    >
+                        <div class="grid grid-cols-1 gap-y-1.5 lg:grid-cols-[136px_minmax(0,1.7fr)_165px_200px_118px_auto] lg:items-center lg:gap-x-4">
+                            {{-- 1. Tanggal Event --}}
+                            <div class="flex items-baseline justify-between gap-2 lg:block">
+                                <p class="text-xs font-medium tabular-nums text-gray-900 dark:text-gray-100">
+                                    {{ $displayDateLabel }}
+                                </p>
+                                <p @class([
+                                    'text-[11px] lg:mt-0.5',
+                                    'font-medium text-amber-600 dark:text-amber-400' => $event['is_urgent'],
+                                    'text-gray-400 dark:text-gray-500' => ! $event['is_urgent'],
+                                ])>
+                                    {{ $event['relative_day_label'] }}
+                                </p>
                             </div>
 
-                            <div class="mt-2 space-y-1.5 border-t border-gray-100 pt-1.5 dark:border-gray-800">
-                                {{-- Baris 4: Status Pembayaran & Total Invoice --}}
-                                <div class="flex items-center justify-between gap-2">
-                                    @if ($event['has_invoice'] && filled($event['status']))
-                                        <span class="inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap {{ $statusBadgeClasses($event['status']) }}">
-                                            {{ $event['status'] }}
+                            {{-- 2. Informasi Event (Prioritas Utama: Nama Event, Klien, Referensi) --}}
+                            <div class="min-w-0">
+                                <button
+                                    type="button"
+                                    wire:click="openEventDetailModal('{{ $event['event_key'] }}')"
+                                    title="{{ $event['event_name'] }}"
+                                    class="w-full cursor-pointer text-left text-[13.5px] leading-snug font-semibold break-words text-gray-900 transition-colors group-hover:text-primary-700 focus:outline-none dark:text-white dark:group-hover:text-primary-300"
+                                >
+                                    {{ $event['event_name'] }}
+                                </button>
+
+                                <div class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-500 dark:text-gray-400">
+                                    <span class="truncate text-gray-600 dark:text-gray-300">{{ $clientDisplay }}</span>
+                                    <span class="text-gray-300 dark:text-gray-600">·</span>
+
+                                    @if (filled($event['invoice_number']))
+                                        <span class="font-mono text-[11px] text-gray-400 dark:text-gray-500">
+                                            {{ $event['invoice_number'] }}
                                         </span>
                                     @elseif ($isSharingProfit)
-                                        <span class="inline-flex shrink-0 items-center rounded bg-purple-50 px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-purple-700 ring-1 ring-inset ring-purple-600/20 dark:bg-purple-500/15 dark:text-purple-300">
-                                            Sharing Profit
+                                        <span class="text-[11px] text-gray-400 dark:text-gray-500">
+                                            Jadwal Non-Invoice
                                         </span>
                                     @else
-                                        <span class="inline-flex shrink-0 items-center rounded bg-gray-100 px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                                        <span class="text-[11px] text-gray-400 dark:text-gray-500">
                                             Jadwal CMS
                                         </span>
                                     @endif
 
-                                    <div class="flex min-w-0 items-center">
-                                        @if ($event['has_invoice'] && filled($event['formatted_total']))
-                                            <span class="truncate text-[13px] font-bold tabular-nums {{ $theme['amountText'] }}">
-                                                {{ $event['formatted_total'] }}
-                                            </span>
-                                        @elseif ($isSharingProfit && filled($sharingInfo['formatted_revenue'] ?? null))
-                                            <span class="truncate text-[13px] font-bold tabular-nums {{ $theme['amountText'] }}">
-                                                {{ $sharingInfo['formatted_revenue'] }}
-                                            </span>
-                                        @endif
-                                    </div>
-                                </div>
-
-                                {{-- Baris 5: Action Detail, Invoice, & Schedule / Buat Schedule --}}
-                                <div class="flex flex-wrap items-center justify-between gap-1 border-t border-gray-100/80 pt-1.5 text-[10.5px] font-semibold dark:border-gray-800/80">
-                                    <button
-                                        type="button"
-                                        wire:click="openEventDetailModal('{{ $event['event_key'] }}')"
-                                        title="Lihat detail event"
-                                        class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-gray-100 px-2 py-0.5 whitespace-nowrap text-gray-700 transition hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
-                                    >
-                                        <x-filament::icon icon="heroicon-m-eye" class="h-3 w-3 shrink-0" />
-                                        <span>Detail</span>
-                                    </button>
-
-                                    <div class="flex flex-wrap items-center justify-end gap-1">
-                                        @if ($event['has_invoice'] && filled($event['invoice_url']))
-                                            <a
-                                                href="{{ $event['invoice_url'] }}"
-                                                title="Buka invoice terkait"
-                                                class="inline-flex items-center gap-1 rounded-md bg-primary-50 px-2 py-0.5 whitespace-nowrap text-primary-700 transition hover:bg-primary-100 dark:bg-primary-500/15 dark:text-primary-300 dark:hover:bg-primary-500/25"
-                                            >
-                                                <x-filament::icon icon="heroicon-m-document-text" class="h-3 w-3 shrink-0" />
-                                                <span>Invoice</span>
-                                            </a>
-                                        @endif
-
-                                        @if ($event['has_schedule'] && filled($event['schedule_url']) && ($canViewSchedule ?? false))
-                                            <a
-                                                href="{{ $event['schedule_url'] }}"
-                                                title="Buka schedule CMS terkait"
-                                                class="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 whitespace-nowrap text-emerald-700 transition hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
-                                            >
-                                                <x-filament::icon icon="heroicon-m-calendar" class="h-3 w-3 shrink-0" />
-                                                <span>Schedule</span>
-                                            </a>
-                                        @elseif (! $event['has_schedule'] && $event['has_invoice'] && ($canManageSchedule ?? false))
-                                            <button
-                                                type="button"
-                                                wire:click="openScheduleLinkModal({{ $event['invoice_id'] }})"
-                                                title="Buat atau hubungkan schedule CMS"
-                                                class="inline-flex cursor-pointer items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 whitespace-nowrap text-amber-800 ring-1 ring-inset ring-amber-600/20 transition hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300"
-                                            >
-                                                <x-filament::icon icon="heroicon-m-plus-circle" class="h-3 w-3 shrink-0" />
-                                                <span>Buat Schedule</span>
-                                            </button>
-                                        @endif
-                                    </div>
+                                    @if ($isSharingProfit && filled($sharingInfo['agreement_info'] ?? null))
+                                        <span class="text-gray-300 dark:text-gray-600">·</span>
+                                        <span class="truncate text-[11px] text-gray-500 dark:text-gray-400" title="{{ $sharingInfo['agreement_info'] }}">
+                                            {{ $sharingInfo['agreement_info'] }}
+                                        </span>
+                                    @endif
                                 </div>
                             </div>
-                        </article>
-                    @endforeach
-                </div>
 
-                {{-- Tombol Lihat Semua Event jika jumlah event melebihi batas tampilan awal (6) --}}
-                @if ($hasMoreUpcomingEvents)
-                    <div class="mt-3 flex justify-center">
-                        <button
-                            type="button"
-                            wire:click="toggleUpcomingEvents"
-                            data-testid="toggle-upcoming-events"
-                            class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-gray-200/80 bg-gray-50/90 px-3.5 py-1.5 text-xs font-semibold text-primary-700 transition-colors duration-150 hover:border-primary-200 hover:bg-primary-50/50 hover:text-primary-800 sm:w-auto dark:border-gray-700/70 dark:bg-gray-800/60 dark:text-gray-200 dark:hover:bg-gray-800 dark:hover:text-white"
-                        >
-                            @if ($isExpanded)
-                                <span>Sembunyikan Daftar Event</span>
-                                <x-filament::icon icon="heroicon-m-chevron-up" class="h-3.5 w-3.5" />
-                            @else
-                                <span>Lihat Semua Event ({{ $totalUpcomingCount }})</span>
-                                <x-filament::icon icon="heroicon-m-chevron-down" class="h-3.5 w-3.5" />
-                            @endif
-                        </button>
-                    </div>
-                @endif
+                            {{-- 3. Jenis Layanan (Aksen Subtle: Navy / Cyan / Ungu) --}}
+                            <div class="flex items-center gap-1.5 text-xs font-medium {{ $theme['text'] }}">
+                                <span class="h-1.5 w-1.5 shrink-0 rounded-full {{ $theme['dot'] }}"></span>
+                                <span class="truncate">{{ $event['service_type_label'] }}</span>
+                            </div>
+
+                            {{-- 4. Pembayaran & Nominal --}}
+                            <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                                @if ($event['has_invoice'] && filled($event['status']))
+                                    <span class="h-1.5 w-1.5 shrink-0 rounded-full {{ $paymentDotClass($event['status']) }}"></span>
+                                    <span class="text-gray-600 dark:text-gray-300">{{ $event['status'] }}</span>
+                                    @if (filled($event['formatted_total']))
+                                        <span class="text-gray-300 dark:text-gray-600">·</span>
+                                        <span class="font-medium tabular-nums text-gray-900 dark:text-gray-100">
+                                            {{ $event['formatted_total'] }}
+                                        </span>
+                                    @endif
+                                @elseif ($isSharingProfit && filled($sharingInfo['formatted_revenue'] ?? null))
+                                    <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-purple-500"></span>
+                                    <span class="text-gray-600 dark:text-gray-300">Sharing Profit</span>
+                                    <span class="text-gray-300 dark:text-gray-600">·</span>
+                                    <span class="font-medium tabular-nums text-gray-900 dark:text-gray-100">
+                                        {{ $sharingInfo['formatted_revenue'] }}
+                                    </span>
+                                @elseif ($isSharingProfit)
+                                    <span class="text-gray-500 dark:text-gray-400">Sharing Profit</span>
+                                @else
+                                    <span class="text-gray-400 dark:text-gray-500">Non-Invoice</span>
+                                @endif
+                            </div>
+
+                            {{-- 5. Status CMS Schedule --}}
+                            <div class="flex items-center gap-1.5 text-xs font-medium">
+                                @if ($event['has_schedule'])
+                                    <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"></span>
+                                    <span class="text-gray-700 dark:text-gray-200">Terjadwal</span>
+                                @else
+                                    <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"></span>
+                                    <span class="text-amber-700 dark:text-amber-400">Belum Terjadwal</span>
+                                @endif
+                            </div>
+
+                            {{-- 6. Aksi Ringkas --}}
+                            <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium lg:justify-end">
+                                <button
+                                    type="button"
+                                    wire:click="openEventDetailModal('{{ $event['event_key'] }}')"
+                                    title="Lihat detail event"
+                                    class="cursor-pointer text-gray-500 transition-colors hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
+                                >
+                                    Detail
+                                </button>
+
+                                @if ($event['has_invoice'] && filled($event['invoice_url']))
+                                    <a
+                                        href="{{ $event['invoice_url'] }}"
+                                        title="Buka invoice terkait"
+                                        class="text-gray-500 transition-colors hover:text-primary-700 dark:text-gray-400 dark:hover:text-primary-300"
+                                    >
+                                        Invoice
+                                    </a>
+                                @endif
+
+                                @if ($event['has_schedule'] && filled($event['schedule_url']) && ($canViewSchedule ?? false))
+                                    <a
+                                        href="{{ $event['schedule_url'] }}"
+                                        title="Buka schedule CMS terkait"
+                                        class="text-gray-500 transition-colors hover:text-emerald-700 dark:text-gray-400 dark:hover:text-emerald-400"
+                                    >
+                                        Schedule
+                                    </a>
+                                @elseif (! $event['has_schedule'] && $event['has_invoice'] && ($canManageSchedule ?? false))
+                                    <button
+                                        type="button"
+                                        wire:click="openScheduleLinkModal({{ $event['invoice_id'] }})"
+                                        title="Buat atau hubungkan schedule CMS"
+                                        class="cursor-pointer text-primary-700 transition-colors hover:text-primary-900 dark:text-primary-300 dark:hover:text-primary-200"
+                                    >
+                                        Buat Schedule
+                                    </button>
+                                @endif
+                            </div>
+                        </div>
+                    </article>
+                @endforeach
             </div>
+
+            {{-- Tombol Lihat Semua Event jika melebihi batas tampilan awal (6) --}}
+            @if ($hasMoreUpcomingEvents)
+                <div class="border-t border-gray-100 px-4 py-2 text-center sm:px-5 dark:border-gray-800">
+                    <button
+                        type="button"
+                        wire:click="toggleUpcomingEvents"
+                        data-testid="toggle-upcoming-events"
+                        class="inline-flex cursor-pointer items-center justify-center gap-1.5 text-xs font-medium text-primary-700 transition-colors hover:text-primary-900 dark:text-primary-300 dark:hover:text-white"
+                    >
+                        @if ($isExpanded)
+                            <span>Sembunyikan Daftar Event</span>
+                            <x-filament::icon icon="heroicon-m-chevron-up" class="h-3.5 w-3.5" />
+                        @else
+                            <span>Lihat Semua Event ({{ $filteredUpcomingCount }})</span>
+                            <x-filament::icon icon="heroicon-m-chevron-down" class="h-3.5 w-3.5" />
+                        @endif
+                    </button>
+                </div>
+            @endif
         @endif
     </section>
 

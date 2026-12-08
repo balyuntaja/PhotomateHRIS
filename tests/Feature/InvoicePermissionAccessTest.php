@@ -181,7 +181,7 @@ class InvoicePermissionAccessTest extends TestCase
         Livewire::test(ListInvoices::class)
             ->assertSee('Event 30 Hari ke Depan')
             ->assertSee('Event Peluncuran Produk Awal')
-            ->assertSee('18 Oktober 2026')
+            ->assertSee('18 Okt 2026')
             ->assertSee('PT Klien Awal')
             ->assertSeeHtml('href="' . InvoiceResource::getUrl('edit', ['record' => $invoice->getKey()]) . '"');
 
@@ -234,7 +234,7 @@ class InvoicePermissionAccessTest extends TestCase
         // 4. Event 30 Hari ke Depan langsung memperbarui data event yang ditampilkan
         Livewire::test(ListInvoices::class)
             ->assertSee('Gala Dinner Terupdate Admin')
-            ->assertSee('25–26 Oktober 2026')
+            ->assertSee('25–26 Okt 2026')
             ->assertSee('PT Klien Terupdate')
             ->assertSee('Sebagian Dibayar')
             ->assertSee('Rp 5.398.000')

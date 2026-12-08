@@ -331,6 +331,7 @@ class InvoiceSummaryService
             'express_service_type' => $expressType,
             'service_type_label' => $serviceTypeLabel,
             'event_date_label' => self::formatEventDateRange($start, $end),
+            'compact_date_label' => self::formatCompactEventDateRange($start, $end),
             'sort_start_date' => $start->toDateString(),
             'sort_end_date' => $end->toDateString(),
             'date_badge' => $dateBadge,
@@ -797,37 +798,64 @@ class InvoiceSummaryService
 
     /**
      * Format tanggal atau rentang tanggal acara dalam Bahasa Indonesia.
-     * Contoh:
-     * - 1 hari: "10 Oktober 2026"
-     * - Multi-hari bulan & tahun sama: "29–31 Oktober 2026"
-     * - Multi-hari beda bulan, tahun sama: "30 Oktober – 2 November 2026"
-     * - Multi-hari beda tahun: "30 Desember 2026 – 2 Januari 2027"
      */
     public static function formatEventDateRange(?CarbonInterface $startDate, ?CarbonInterface $endDate = null): string
     {
+        return self::formatDateRangeInternal(
+            $startDate,
+            $endDate,
+            static fn (CarbonInterface $date): string => MonthHelper::getMonthName((int) $date->month),
+            padDay: false,
+        );
+    }
+
+    /**
+     * Format tanggal acara ringkas (contoh: "08 Des 2026", "29–31 Okt 2026")
+     * untuk tampilan baris Event 30 Hari ke Depan.
+     */
+    public static function formatCompactEventDateRange(?CarbonInterface $startDate, ?CarbonInterface $endDate = null): string
+    {
+        return self::formatDateRangeInternal(
+            $startDate,
+            $endDate,
+            static fn (CarbonInterface $date): string => self::SHORT_MONTH_NAMES[(int) $date->month] ?? '',
+            padDay: true,
+        );
+    }
+
+    private static function formatDateRangeInternal(
+        ?CarbonInterface $startDate,
+        ?CarbonInterface $endDate,
+        callable $monthResolver,
+        bool $padDay,
+    ): string {
         if (! $startDate) {
             return '-';
         }
 
-        $startMonth = MonthHelper::getMonthName((int) $startDate->month);
+        $formatDay = static fn (CarbonInterface $date): string => $padDay
+            ? str_pad((string) $date->day, 2, '0', STR_PAD_LEFT)
+            : (string) $date->day;
+
+        $startMonth = $monthResolver($startDate);
 
         if (! $endDate || $endDate->format('Y-m-d') <= $startDate->format('Y-m-d')) {
-            return $startDate->day.' '.$startMonth.' '.$startDate->year;
+            return $formatDay($startDate).' '.$startMonth.' '.$startDate->year;
         }
 
-        $endMonth = MonthHelper::getMonthName((int) $endDate->month);
+        $endMonth = $monthResolver($endDate);
 
         if ((int) $startDate->year === (int) $endDate->year && (int) $startDate->month === (int) $endDate->month) {
-            return $startDate->day.'–'.$endDate->day.' '.$startMonth.' '.$startDate->year;
+            return $formatDay($startDate).'–'.$formatDay($endDate).' '.$startMonth.' '.$startDate->year;
         }
 
         if ((int) $startDate->year === (int) $endDate->year) {
-            return $startDate->day.' '.$startMonth.' – '.$endDate->day.' '.$endMonth.' '.$endDate->year;
+            return $formatDay($startDate).' '.$startMonth.' – '.$formatDay($endDate).' '.$endMonth.' '.$endDate->year;
         }
 
-        return $startDate->day.' '.$startMonth.' '.$startDate->year
+        return $formatDay($startDate).' '.$startMonth.' '.$startDate->year
             .' – '
-            .$endDate->day.' '.$endMonth.' '.$endDate->year;
+            .$formatDay($endDate).' '.$endMonth.' '.$endDate->year;
     }
 
     /**

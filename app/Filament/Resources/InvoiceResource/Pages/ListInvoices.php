@@ -59,6 +59,8 @@ class ListInvoices extends ListRecords
 
     public ?int $summaryYear = null;
 
+    public string $upcomingServiceFilter = 'all';
+
     public function mount(): void
     {
         parent::mount();
@@ -80,6 +82,22 @@ class ListInvoices extends ListRecords
         $this->authorizeInvoiceAccess();
 
         $this->showAllUpcomingEvents = ! $this->showAllUpcomingEvents;
+    }
+
+    public function setUpcomingServiceFilter(string $filter): void
+    {
+        $this->authorizeInvoiceAccess();
+
+        $allowed = [
+            'all',
+            Schedule::EXPRESS_SELF_RUN,
+            Schedule::EXPRESS_SEWA,
+            Schedule::EXPRESS_SHARING_PROFIT,
+            'non_express',
+        ];
+
+        $this->upcomingServiceFilter = in_array($filter, $allowed, true) ? $filter : 'all';
+        $this->showAllUpcomingEvents = false;
     }
 
     public function updatedSummaryMonth(mixed $value): void
@@ -372,6 +390,13 @@ class ListInvoices extends ListRecords
         }
 
         $upcomingEvents = $service->getUpcomingEvents($today);
+        $filteredUpcomingEvents = match ($this->upcomingServiceFilter) {
+            Schedule::EXPRESS_SELF_RUN,
+            Schedule::EXPRESS_SEWA,
+            Schedule::EXPRESS_SHARING_PROFIT => $upcomingEvents->where('express_service_type', $this->upcomingServiceFilter)->values(),
+            'non_express' => $upcomingEvents->whereNull('express_service_type')->values(),
+            default => $upcomingEvents,
+        };
         $paymentSummaryCards = $service->getPaymentStatusSummary($periodYear, $periodMonth);
 
         $selectedStatusCard = null;
@@ -414,9 +439,13 @@ class ListInvoices extends ListRecords
 
         return [
             'upcomingEvents' => $upcomingEvents,
+            'filteredUpcomingEvents' => $filteredUpcomingEvents,
+            'upcomingServiceFilter' => $this->upcomingServiceFilter,
+            'hasNonExpressUpcoming' => $upcomingEvents->whereNull('express_service_type')->isNotEmpty(),
             'upcomingPreviewLimit' => self::UPCOMING_PREVIEW_LIMIT,
             'showAllUpcomingEvents' => $this->showAllUpcomingEvents,
             'upcomingWindowLabel' => InvoiceSummaryService::formatEventDateRange($today, $endWindow),
+            'upcomingCompactWindowLabel' => InvoiceSummaryService::formatCompactEventDateRange($today, $endWindow),
             'paymentSummaryCards' => $paymentSummaryCards,
             'monthOptions' => MonthHelper::getMonthOptions(),
             'availableYears' => $availableYears,

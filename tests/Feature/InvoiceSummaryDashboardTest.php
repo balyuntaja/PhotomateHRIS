@@ -417,6 +417,32 @@ class InvoiceSummaryDashboardTest extends TestCase
                 Carbon::parse('2027-01-02'),
             )
         );
+
+        $this->assertSame(
+            '08 Des 2026',
+            InvoiceSummaryService::formatCompactEventDateRange(Carbon::parse('2026-12-08'))
+        );
+        $this->assertSame(
+            '09–11 Okt 2026',
+            InvoiceSummaryService::formatCompactEventDateRange(
+                Carbon::parse('2026-10-09'),
+                Carbon::parse('2026-10-11'),
+            )
+        );
+        $this->assertSame(
+            '30 Okt – 02 Nov 2026',
+            InvoiceSummaryService::formatCompactEventDateRange(
+                Carbon::parse('2026-10-30'),
+                Carbon::parse('2026-11-02'),
+            )
+        );
+        $this->assertSame(
+            '30 Des 2026 – 02 Jan 2027',
+            InvoiceSummaryService::formatCompactEventDateRange(
+                Carbon::parse('2026-12-30'),
+                Carbon::parse('2027-01-02'),
+            )
+        );
     }
 
     public function test_date_badge_agenda_mendukung_satu_hari_dan_multi_hari(): void
@@ -475,31 +501,28 @@ class InvoiceSummaryDashboardTest extends TestCase
         $component = Livewire::test(ListInvoices::class)
             ->assertSee('Event 30 Hari ke Depan')
             ->assertSee('8 Event')
-            ->assertSeeHtml('data-testid="upcoming-events-grid"')
-            ->assertSeeHtml('grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3')
+            ->assertSeeHtml('data-testid="upcoming-events-list"')
+            ->assertSeeHtml('data-testid="upcoming-service-filter"')
+            ->assertSeeHtml('divide-y divide-gray-100')
             ->assertSeeInOrder([
-                'Express Sewa',
-                'Belum Terjadwal',
+                '10 Okt 2026',
                 '5 hari lagi',
-                '10 Oktober 2026',
                 'Agenda Event Ke-1',
                 'Klien Agenda 1',
                 'INV-AGENDA-001',
+                'Express Sewa',
                 'Belum Dibayar',
                 'Rp 2.600.000',
+                'Belum Terjadwal',
                 'Detail',
                 'Invoice',
                 'Buat Schedule',
             ])
-            ->assertSeeHtml('p-3 shadow-sm')
-            ->assertSeeHtml('line-clamp-2')
+            ->assertSeeHtml('break-words')
             ->assertSee('Sebagian Dibayar')
             ->assertSee('Lunas')
             ->assertDontSee('Agenda Draft Tersembunyi')
             ->assertDontSeeHtml('data-upcoming-event="INV-DRAFT-EXCLUDED"')
-            ->assertSeeHtml('bg-orange-50 text-orange-700')
-            ->assertSeeHtml('bg-blue-50 text-blue-700')
-            ->assertSeeHtml('bg-emerald-50 text-emerald-700')
             ->assertSeeHtml('data-upcoming-event="INV-AGENDA-001"')
             ->assertSeeHtml('data-upcoming-event="INV-AGENDA-006"')
             ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-007"')
