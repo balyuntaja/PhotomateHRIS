@@ -3,6 +3,8 @@
 namespace App\Models;
 
 use App\Services\InvoiceSummaryService;
+use Carbon\Carbon;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -143,6 +145,23 @@ class Schedule extends Model
                         ]);
                     });
             });
+    }
+
+    /**
+     * Scope jadwal mendatang & sedang berlangsung berdasarkan timezone Asia/Jakarta
+     * (end_date >= hari ini di Jakarta), diurutkan dari Tanggal Mulai terdekat.
+     */
+    public function scopeUpcoming(Builder $query, ?CarbonInterface $reference = null): Builder
+    {
+        $todayJakarta = ($reference ? Carbon::instance($reference) : Carbon::now())
+            ->setTimezone(InvoiceSummaryService::TIMEZONE)
+            ->toDateString();
+
+        return $query->active()
+            ->whereDate('end_date', '>=', $todayJakarta)
+            ->orderBy('start_date', 'asc')
+            ->orderBy('end_date', 'asc')
+            ->orderBy('id', 'asc');
     }
 
     public function scopeForExpressType(Builder $query, ?string $expressType): Builder

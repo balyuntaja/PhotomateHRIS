@@ -476,16 +476,23 @@ class InvoiceSummaryDashboardTest extends TestCase
             ->assertSee('Event 30 Hari ke Depan')
             ->assertSee('8 Event')
             ->assertSeeHtml('data-testid="upcoming-events-grid"')
-            ->assertSeeHtml('grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3')
+            ->assertSeeHtml('grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3')
             ->assertSeeInOrder([
-                '10 Oktober 2026',
+                'Express Sewa',
+                'Belum Terjadwal',
                 '5 hari lagi',
+                '10 Oktober 2026',
                 'Agenda Event Ke-1',
                 'Klien Agenda 1',
                 'INV-AGENDA-001',
                 'Belum Dibayar',
                 'Rp 2.600.000',
+                'Detail',
+                'Invoice',
+                'Buat Schedule',
             ])
+            ->assertSeeHtml('p-3 shadow-sm')
+            ->assertSeeHtml('line-clamp-2')
             ->assertSee('Sebagian Dibayar')
             ->assertSee('Lunas')
             ->assertDontSee('Agenda Draft Tersembunyi')

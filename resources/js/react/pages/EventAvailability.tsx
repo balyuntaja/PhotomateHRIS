@@ -3,89 +3,29 @@ import { DayPicker } from "react-day-picker";
 import "react-day-picker/style.css";
 import { Link } from "react-router-dom";
 import Navbar from "../components/Navbar";
+import {
+  addMonthsNormalized,
+  AvailabilityStatus,
+  buildEventDisplayList,
+  buildUpcomingDateMap,
+  CAPACITY,
+  clampMonth,
+  EventDate,
+  EventDefinition,
+  getJakartaTodayYYYYMMDD,
+  getStatus,
+  ITEMS_PER_PAGE,
+  parseYYYYMMDD,
+  toYYYYMMDD,
+  yearMonthIndex,
+} from "../utils/eventAvailability";
 
-/* ================= TYPES ================= */
-
-export interface EventDate {
-  date: string; // YYYY-MM-DD
-  used: number;
-  capacity: number;
-  title?: string;
-}
-
-export type AvailabilityStatus = "available" | "limited" | "fullyBooked";
-
-export function getStatus(e: EventDate): AvailabilityStatus {
-  if (e.used >= e.capacity) return "fullyBooked";
-  if (e.used > 0) return "limited";
-  return "available";
-}
+export type { EventDate, AvailabilityStatus, EventDisplayItem } from "../utils/eventAvailability";
+export { getStatus } from "../utils/eventAvailability";
 
 /* ================= CONFIG ================= */
 
-const CAPACITY = 2;
-const ITEMS_PER_PAGE = 3;
-
-/** Event dengan rentang tanggal (satu baris untuk banyak hari) */
-type EventRange = {
-  title: string;
-  startDate: string;
-  endDate: string;
-  used: number;
-  capacity: number;
-};
-
-/** Event dengan daftar tanggal bebas (mis. wedding di beberapa hari terpisah) */
-type EventDates = {
-  title: string;
-  dates: string[];
-  used: number;
-  capacity: number;
-};
-
-type EventDefinition = EventRange | EventDates;
-
-function isRange(e: EventDefinition): e is EventRange {
-  return "startDate" in e && "endDate" in e;
-}
-
-/** Generate array tanggal YYYY-MM-DD antara start dan end (inclusive) */
-function dateRange(start: string, end: string): string[] {
-  const out: string[] = [];
-  const d = new Date(start + "T12:00:00");
-  const endD = new Date(end + "T12:00:00");
-  while (d <= endD) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    out.push(`${y}-${m}-${day}`);
-    d.setDate(d.getDate() + 1);
-  }
-  return out;
-}
-
-function expandToEventDates(def: EventDefinition): EventDate[] {
-  const dates = isRange(def)
-    ? dateRange(def.startDate, def.endDate)
-    : def.dates;
-  return dates.map((date) => ({
-    date,
-    used: def.used,
-    capacity: def.capacity,
-    title: def.title,
-  }));
-}
-
-const cmsSchedules: EventDefinition[] = ((window as any).CMS_DATA?.schedules || []).map((s: any) => ({
-  title: s.title,
-  startDate: s.startDate,
-  endDate: s.endDate,
-  used: Number(s.used),
-  capacity: Number(s.capacity),
-}));
-
-/** Definisi event dalam bentuk ringkas (satu event = satu rentang atau beberapa tanggal) */
-const EVENT_DEFINITIONS: EventDefinition[] = cmsSchedules.length > 0 ? cmsSchedules : [
+const FALLBACK_DUMMY_DEFINITIONS: EventDefinition[] = [
   {
     title: "Ruang Riang Festival",
     startDate: "2026-03-05",
@@ -101,12 +41,49 @@ const EVENT_DEFINITIONS: EventDefinition[] = cmsSchedules.length > 0 ? cmsSchedu
   },
 ];
 
-const DUMMY_EVENT_DATES: EventDate[] =
-  EVENT_DEFINITIONS.flatMap(expandToEventDates);
-
 const WA_NUMBER = "6287787405280";
+const MONTHS_AHEAD = 24; // bisa cek jadwal sampai 24 bulan ke depan
+
+const MONTH_NAMES_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+];
 
 /* ================= HELPERS ================= */
+
+function resolveTodayYYYYMMDD(): string {
+  const serverToday = (window as any).CMS_DATA?.today;
+  if (typeof serverToday === "string" && /^\d{4}-\d{2}-\d{2}$/.test(serverToday)) {
+    return serverToday;
+  }
+  return getJakartaTodayYYYYMMDD();
+}
+
+function resolveRawDefinitions(): EventDefinition[] {
+  const cmsSchedules = (window as any).CMS_DATA?.schedules;
+  if (Array.isArray(cmsSchedules)) {
+    return cmsSchedules.map((s: any) => ({
+      id: s.id,
+      title: String(s.title ?? ""),
+      startDate: String(s.startDate ?? ""),
+      endDate: String(s.endDate ?? s.startDate ?? ""),
+      used: Math.max(0, Number(s.used) || 0),
+      capacity: CAPACITY,
+    }));
+  }
+
+  return FALLBACK_DUMMY_DEFINITIONS;
+}
 
 function formatDateForWA(d: Date): string {
   return d.toLocaleDateString("id-ID", {
@@ -116,35 +93,8 @@ function formatDateForWA(d: Date): string {
   });
 }
 
-function formatEventDate(dateStr: string): string {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const date = new Date(y, m - 1, d);
-  return date.toLocaleDateString("id-ID", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
-
-function toYYYYMMDD(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-function startOfDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
 function startOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), 1);
-}
-
-function addMonths(d: Date, n: number): Date {
-  const out = new Date(d);
-  out.setMonth(out.getMonth() + n);
-  return out;
 }
 
 function getStatusLabel(status: AvailabilityStatus): string {
@@ -159,142 +109,109 @@ function getStatusDotClass(status: AvailabilityStatus): string {
   return "bg-emerald-500";
 }
 
-/** Satu baris di sidebar: satu event (range atau satu tanggal) */
-export interface EventDisplayItem {
-  id: string;
-  title: string;
-  dateLabel: string;
-  used: number;
-  capacity: number;
-  status: AvailabilityStatus;
-  sortDate: string;
-}
-
-function buildEventDisplayList(
-  definitions: EventDefinition[],
-  dateMap: Map<string, EventDate>
-): EventDisplayItem[] {
-  const list: EventDisplayItem[] = [];
-  for (const def of definitions) {
-    if (isRange(def)) {
-      const dates = dateRange(def.startDate, def.endDate);
-      const statuses = dates.map((d) =>
-        getStatus(
-          dateMap.get(d) ?? {
-            date: d,
-            used: 0,
-            capacity: def.capacity,
-          }
-        )
-      );
-      const worst: AvailabilityStatus = statuses.some((s) => s === "fullyBooked")
-        ? "fullyBooked"
-        : statuses.some((s) => s === "limited")
-        ? "limited"
-        : "available";
-      const first = formatEventDate(dates[0]);
-      const last = formatEventDate(dates[dates.length - 1]);
-      const dateLabel =
-        dates.length > 1 ? `${first} – ${last}` : first;
-      list.push({
-        id: `${def.title}-${def.startDate}`,
-        title: def.title,
-        dateLabel,
-        used: def.used,
-        capacity: def.capacity,
-        status: worst,
-        sortDate: def.startDate,
-      });
-    } else {
-      for (const date of def.dates) {
-        const e = dateMap.get(date)!;
-        list.push({
-          id: `${def.title}-${date}`,
-          title: def.title,
-          dateLabel: formatEventDate(date),
-          used: e.used,
-          capacity: e.capacity,
-          status: getStatus(e),
-          sortDate: date,
-        });
-      }
-    }
-  }
-  return list;
-}
-
 /* ================= COMPONENT ================= */
 
-const MONTHS_AHEAD = 24; // bisa cek jadwal sampai 24 bulan ke depan
-
 export default function EventAvailability() {
+  const todayStr = useMemo(() => resolveTodayYYYYMMDD(), []);
+  const today = useMemo(() => parseYYYYMMDD(todayStr), [todayStr]);
+  const startMonth = useMemo(() => startOfMonth(today), [today]);
+  const endMonth = useMemo(
+    () => addMonthsNormalized(startMonth, MONTHS_AHEAD),
+    [startMonth]
+  );
+
   const [selectedDate, setSelectedDate] = useState<Date | undefined>();
   const [page, setPage] = useState(1);
   const [currentMonth, setCurrentMonth] = useState<Date>(() =>
-    startOfMonth(new Date())
+    startOfMonth(parseYYYYMMDD(resolveTodayYYYYMMDD()))
   );
   const [showSelectDateModal, setShowSelectDateModal] = useState(false);
 
-  /* ---------- maps ---------- */
+  const rawDefinitions = useMemo(() => resolveRawDefinitions(), []);
 
-  const dateMap = useMemo(() => {
-    const map = new Map<string, EventDate>();
-    DUMMY_EVENT_DATES.forEach((e) => map.set(e.date, e));
-    return map;
-  }, []);
+  /* ---------- maps & upcoming events (same single source) ---------- */
+
+  const dateMap = useMemo(
+    () => buildUpcomingDateMap(rawDefinitions, todayStr, CAPACITY),
+    [rawDefinitions, todayStr]
+  );
 
   const { fullyBookedDates, limitedDates } = useMemo(() => {
     const fullyBooked: Date[] = [];
     const limited: Date[] = [];
 
-    DUMMY_EVENT_DATES.forEach((e) => {
+    dateMap.forEach((e) => {
+      if (e.date < todayStr) return;
+
       const status = getStatus(e);
-      const [y, m, d] = e.date.split("-").map(Number);
-      const date = new Date(y, m - 1, d);
+      const date = parseYYYYMMDD(e.date);
 
       if (status === "fullyBooked") fullyBooked.push(date);
       else if (status === "limited") limited.push(date);
     });
 
     return { fullyBookedDates: fullyBooked, limitedDates: limited };
-  }, []);
+  }, [dateMap, todayStr]);
 
-  const today = useMemo(() => startOfDay(new Date()), []);
-  const startMonth = useMemo(() => startOfMonth(today), [today]);
-  const endMonth = useMemo(
-    () => addMonths(startOfMonth(today), MONTHS_AHEAD),
-    [today]
-  );
-
-  const canGoPrevMonth = currentMonth.getTime() > startMonth.getTime();
+  const canGoPrevMonth =
+    yearMonthIndex(currentMonth) > yearMonthIndex(startMonth);
   const canGoNextMonth =
-    addMonths(currentMonth, 1).getTime() <= endMonth.getTime();
+    yearMonthIndex(currentMonth) < yearMonthIndex(endMonth);
 
   const goPrevMonth = () => {
-    setCurrentMonth((m) => addMonths(m, -1));
+    setCurrentMonth((m) => clampMonth(addMonthsNormalized(m, -1), startMonth, endMonth));
   };
   const goNextMonth = () => {
-    setCurrentMonth((m) => addMonths(m, 1));
+    setCurrentMonth((m) => clampMonth(addMonthsNormalized(m, 1), startMonth, endMonth));
   };
 
-  const currentMonthLabel = currentMonth.toLocaleDateString("id-ID", {
-    month: "long",
-    year: "numeric",
-  });
+  const handleMonthChange = (nextMonthIndex: number) => {
+    setCurrentMonth((m) =>
+      clampMonth(new Date(m.getFullYear(), nextMonthIndex, 1), startMonth, endMonth)
+    );
+  };
 
-  /* ---------- sidebar: satu baris per event (range atau satu tanggal) ---------- */
+  const handleYearChange = (nextYear: number) => {
+    setCurrentMonth((m) =>
+      clampMonth(new Date(nextYear, m.getMonth(), 1), startMonth, endMonth)
+    );
+  };
 
-  const eventDisplayList = useMemo(() => {
-    const list = buildEventDisplayList(EVENT_DEFINITIONS, dateMap);
-    return list.sort((a, b) => a.sortDate.localeCompare(b.sortDate));
-  }, [dateMap]);
+  const availableYears = useMemo(() => {
+    const years: number[] = [];
+    for (let y = startMonth.getFullYear(); y <= endMonth.getFullYear(); y++) {
+      years.push(y);
+    }
+    return years;
+  }, [startMonth, endMonth]);
 
-  const paginatedEvents = useMemo(() => {
-    const start = (page - 1) * ITEMS_PER_PAGE;
-    return eventDisplayList.slice(start, start + ITEMS_PER_PAGE);
-  }, [page, eventDisplayList]);
+  const isMonthOptionDisabled = useCallback(
+    (monthIdx: number): boolean => {
+      const candidate = yearMonthIndex(
+        new Date(currentMonth.getFullYear(), monthIdx, 1)
+      );
+      return (
+        candidate < yearMonthIndex(startMonth) ||
+        candidate > yearMonthIndex(endMonth)
+      );
+    },
+    [currentMonth, startMonth, endMonth]
+  );
+
+  /* ---------- sidebar: satu baris per event (hanya mendatang & berlangsung) ---------- */
+
+  const eventDisplayList = useMemo(
+    () => buildEventDisplayList(rawDefinitions, dateMap, todayStr),
+    [rawDefinitions, dateMap, todayStr]
+  );
 
   const totalPages = Math.ceil(eventDisplayList.length / ITEMS_PER_PAGE);
+  const safePage = totalPages > 0 ? Math.min(page, totalPages) : 1;
+
+  const paginatedEvents = useMemo(() => {
+    const start = (safePage - 1) * ITEMS_PER_PAGE;
+    return eventDisplayList.slice(start, start + ITEMS_PER_PAGE);
+  }, [safePage, eventDisplayList]);
 
   /* ---------- WA link ---------- */
 
@@ -306,15 +223,15 @@ export default function EventAvailability() {
     return `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(text)}`;
   }, [selectedDate]);
 
-  const selectedStatus = selectedDate
-    ? getStatus(
-        dateMap.get(toYYYYMMDD(selectedDate)) ?? {
-          date: toYYYYMMDD(selectedDate),
-          used: 0,
-          capacity: CAPACITY,
-        }
-      )
+  const selectedDateData = selectedDate
+    ? dateMap.get(toYYYYMMDD(selectedDate)) ?? {
+        date: toYYYYMMDD(selectedDate),
+        used: 0,
+        capacity: CAPACITY,
+      }
     : null;
+
+  const selectedStatus = selectedDateData ? getStatus(selectedDateData) : null;
 
   /* ---------- custom day button ---------- */
 
@@ -322,15 +239,15 @@ export default function EventAvailability() {
     (props: any) => {
       const { day, modifiers, children, className, ...rest } = props;
 
-      const eventData = dateMap.get(day.isoDate);
+      const isPastOrHidden = Boolean(modifiers.outside || modifiers.disabled) || day.isoDate < todayStr;
+      const eventData = !isPastOrHidden ? dateMap.get(day.isoDate) : undefined;
       const status = eventData ? getStatus(eventData) : null;
 
-      const label =
-        status
-          ? getStatusLabel(status)
-          : !modifiers.outside && !modifiers.disabled
-          ? "Tersedia"
-          : null;
+      const label = isPastOrHidden
+        ? null
+        : status
+        ? getStatusLabel(status)
+        : "Tersedia";
 
       const labelColor =
         status === "fullyBooked"
@@ -357,7 +274,7 @@ export default function EventAvailability() {
         </button>
       );
     },
-    [dateMap]
+    [dateMap, todayStr]
   );
 
   /* ================= RENDER ================= */
@@ -383,51 +300,64 @@ export default function EventAvailability() {
 
                 {/* Event list */}
                 <div className="flex flex-col gap-4">
-                  {paginatedEvents.map((item) => (
-                    <div
-                      key={item.id}
-                      className="p-5 rounded-xl bg-white shadow-sm border border-gray-100 hover:shadow-md transition"
-                    >
-                      <div className="flex items-center gap-2 mb-2">
-                        <span
-                          className={`w-2.5 h-2.5 rounded-full ${getStatusDotClass(item.status)}`}
-                        />
-                        <p className="text-sm font-medium text-gray-900">
-                          {item.dateLabel}
-                        </p>
-                      </div>
-
-                      <h6 className="text-lg font-semibold text-gray-900">
-                        {item.title}
-                      </h6>
-
-                      <p className="text-sm text-gray-600">
-                        {item.used}/{item.capacity} device terpakai
+                  {paginatedEvents.length === 0 ? (
+                    <div className="p-6 rounded-xl bg-white shadow-sm border border-gray-100 text-center">
+                      <p className="text-base font-semibold text-gray-900">
+                        Belum ada jadwal event mendatang
+                      </p>
+                      <p className="mt-1 text-sm text-gray-500">
+                        Semua tanggal mendatang saat ini masih tersedia untuk booking (maksimal {CAPACITY} device per hari).
                       </p>
                     </div>
-                  ))}
+                  ) : (
+                    paginatedEvents.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-5 rounded-xl bg-white shadow-sm border border-gray-100 hover:shadow-md transition"
+                      >
+                        <div className="flex items-center gap-2 mb-2">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full ${getStatusDotClass(item.status)}`}
+                          />
+                          <p className="text-sm font-medium text-gray-900">
+                            {item.dateLabel}
+                          </p>
+                        </div>
+
+                        <h6 className="text-lg font-semibold text-gray-900">
+                          {item.title}
+                        </h6>
+
+                        <p className="text-sm text-gray-600">
+                          {item.used}/{item.capacity} device terpakai
+                        </p>
+                      </div>
+                    ))
+                  )}
                 </div>
 
                 {/* Pagination */}
                 {totalPages > 1 && (
                   <div className="flex items-center justify-between mt-6">
                     <button
+                      type="button"
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      disabled={page === 1}
+                      disabled={safePage === 1}
                       className="px-4 py-2 rounded-lg border border-gray-200 text-sm disabled:opacity-40 hover:bg-gray-50"
                     >
                       ← Prev
                     </button>
 
                     <span className="text-sm text-gray-500">
-                      Halaman {page} / {totalPages}
+                      Halaman {safePage} / {totalPages}
                     </span>
 
                     <button
+                      type="button"
                       onClick={() =>
                         setPage((p) => Math.min(totalPages, p + 1))
                       }
-                      disabled={page === totalPages}
+                      disabled={safePage === totalPages}
                       className="px-4 py-2 rounded-lg border border-gray-200 text-sm disabled:opacity-40 hover:bg-gray-50"
                     >
                       Next →
@@ -464,22 +394,25 @@ export default function EventAvailability() {
 
               {/* ================= RIGHT ================= */}
               <div className="col-span-12 xl:col-span-7 bg-white rounded-2xl border border-gray-200 shadow-sm p-6 sm:p-8">
-                {selectedDate && selectedStatus && (
+                {selectedDate && selectedStatus && selectedDateData && (
                   <p className="text-sm text-gray-600 mb-5">
                     Tanggal {formatDateForWA(selectedDate)}:{" "}
                     <span className="font-semibold text-primary">
                       {getStatusLabel(selectedStatus)}
+                    </span>{" "}
+                    <span className="text-gray-500">
+                      ({selectedDateData.used}/{selectedDateData.capacity} device terpakai)
                     </span>
                   </p>
                 )}
 
-                {/* Pagination bulan */}
-                <div className="flex items-center justify-between mb-5 p-3 rounded-xl bg-gray-50 border border-gray-100">
+                {/* Navigasi bulan & tahun */}
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-5 p-3 rounded-xl bg-gray-50 border border-gray-100">
                   <button
                     type="button"
                     onClick={goPrevMonth}
                     disabled={!canGoPrevMonth}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium text-gray-700 bg-white border border-gray-200 shadow-sm hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white transition-colors"
+                    className="flex items-center gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-lg font-medium text-gray-700 bg-white border border-gray-200 shadow-sm hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white transition-colors"
                     aria-label="Bulan sebelumnya"
                   >
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
@@ -487,14 +420,44 @@ export default function EventAvailability() {
                     </svg>
                     <span className="hidden sm:inline">Bulan sebelumnya</span>
                   </button>
-                  <span className="text-lg font-bold text-gray-900 capitalize px-2">
-                    {currentMonthLabel}
-                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Pilih bulan"
+                      value={currentMonth.getMonth()}
+                      onChange={(e) => handleMonthChange(Number(e.target.value))}
+                      className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-sm focus:border-primary focus:outline-none"
+                    >
+                      {MONTH_NAMES_ID.map((monthName, idx) => (
+                        <option
+                          key={monthName}
+                          value={idx}
+                          disabled={isMonthOptionDisabled(idx)}
+                        >
+                          {monthName}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Pilih tahun"
+                      value={currentMonth.getFullYear()}
+                      onChange={(e) => handleYearChange(Number(e.target.value))}
+                      className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-sm focus:border-primary focus:outline-none"
+                    >
+                      {availableYears.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <button
                     type="button"
                     onClick={goNextMonth}
                     disabled={!canGoNextMonth}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-lg font-medium text-gray-700 bg-white border border-gray-200 shadow-sm hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white transition-colors"
+                    className="flex items-center gap-2 px-3 py-2 sm:px-4 sm:py-2.5 rounded-lg font-medium text-gray-700 bg-white border border-gray-200 shadow-sm hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white transition-colors"
                     aria-label="Bulan berikutnya"
                   >
                     <span className="hidden sm:inline">Bulan berikutnya</span>
@@ -509,9 +472,12 @@ export default function EventAvailability() {
                     mode="single"
                     selected={selectedDate}
                     onSelect={setSelectedDate}
+                    today={today}
                     disabled={{ before: today }}
                     month={currentMonth}
-                    onMonthChange={setCurrentMonth}
+                    onMonthChange={(m) =>
+                      setCurrentMonth(clampMonth(startOfMonth(m), startMonth, endMonth))
+                    }
                     startMonth={startMonth}
                     endMonth={endMonth}
                     hideNavigation

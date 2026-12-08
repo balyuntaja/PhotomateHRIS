@@ -71,7 +71,8 @@ Route::get('/{any?}', function () {
                 'logo' => '/storage/' . $c->logo,
             ];
         }),
-        'schedules' => \App\Models\Schedule::active()->orderBy('start_date', 'asc')->get()->map(function($s) {
+        'today' => \Carbon\Carbon::now('Asia/Jakarta')->toDateString(),
+        'schedules' => \App\Models\Schedule::upcoming()->get()->map(function($s) {
             return [
                 'id' => $s->id,
                 'title' => $s->title,
