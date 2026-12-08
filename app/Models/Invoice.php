@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\InvoiceSummaryService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -60,6 +61,83 @@ class Invoice extends Model
         return $this->hasOne(ExpressEventInvoice::class, 'invoice_id');
     }
 
+    public function schedule(): HasOne
+    {
+        return $this->hasOne(Schedule::class, 'invoice_id');
+    }
+
+    public function isDraft(): bool
+    {
+        return $this->status === InvoiceSummaryService::STATUS_DRAFT;
+    }
+
+    public function canBeScheduled(): bool
+    {
+        return ! in_array($this->status, [
+            InvoiceSummaryService::STATUS_DRAFT,
+            InvoiceSummaryService::STATUS_CANCELLED,
+        ], true);
+    }
+
+    public function hasActiveSchedule(): bool
+    {
+        if (! Schema::hasTable('schedules') || ! Schema::hasColumn('schedules', 'invoice_id')) {
+            return false;
+        }
+
+        if ($this->relationLoaded('schedule')) {
+            return $this->schedule !== null && (bool) $this->schedule->is_active;
+        }
+
+        return $this->schedule()->where('is_active', true)->exists();
+    }
+
+    /**
+     * Periksa apakah invoice memiliki Cabang Layanan Express eksplisit
+     * (Express Self Run / Express Sewa / Express Sharing Profit).
+     */
+    public function hasExplicitExpressBranch(): bool
+    {
+        return Schedule::resolveExpressTypeFromBranchName($this->resolveCabangModel()?->nama_cabang) !== null;
+    }
+
+    /**
+     * Resolusi kode jenis layanan Express kanonis pada invoice.
+     */
+    public function resolveExpressServiceType(): ?string
+    {
+        $branchName = strtolower(trim((string) ($this->resolveCabangModel()?->nama_cabang ?? '')));
+
+        if ($branchName !== '') {
+            if (str_contains($branchName, 'golio') || str_contains($branchName, 'janus')) {
+                return null;
+            }
+
+            $explicit = Schedule::resolveExpressTypeFromBranchName($branchName);
+            if ($explicit !== null) {
+                return $explicit;
+            }
+        }
+
+        if (! $this->isExpressRelevant()) {
+            return null;
+        }
+
+        if ($this->isExpressSelfRun()) {
+            return Schedule::EXPRESS_SELF_RUN;
+        }
+
+        if ($this->isExpressSharingProfit()) {
+            return Schedule::EXPRESS_SHARING_PROFIT;
+        }
+
+        if ($this->isExpressSewa()) {
+            return Schedule::EXPRESS_SEWA;
+        }
+
+        return null;
+    }
+
     public function expressEvents(): BelongsToMany
     {
         return $this->belongsToMany(
@@ -84,11 +162,7 @@ class Invoice extends Model
      */
     public function isExpressRelevant(): bool
     {
-        $cabang = $this->relationLoaded('cabang')
-            ? $this->cabang
-            : ($this->cabang_id ? Cabang::withTrashed()->find($this->cabang_id) : null);
-
-        $branchName = strtolower(trim((string) ($cabang?->nama_cabang ?? '')));
+        $branchName = strtolower(trim((string) ($this->resolveCabangModel()?->nama_cabang ?? '')));
 
         if ($branchName !== '') {
             if (str_contains($branchName, 'golio') || str_contains($branchName, 'janus')) {
@@ -110,15 +184,11 @@ class Invoice extends Model
     }
 
     /**
-     * Label jenis operasional Express pada invoice (Express Self Run / Express Sewa / Express).
+     * Label jenis operasional Express pada invoice (Express Self Run / Express Sewa / Express Sharing Profit / Express).
      */
     public function getExpressTypeLabelAttribute(): string
     {
-        $cabang = $this->relationLoaded('cabang')
-            ? $this->cabang
-            : ($this->cabang_id ? Cabang::withTrashed()->find($this->cabang_id) : null);
-
-        $branchName = strtolower(trim((string) ($cabang?->nama_cabang ?? '')));
+        $branchName = strtolower(trim((string) ($this->resolveCabangModel()?->nama_cabang ?? '')));
 
         if (str_contains($branchName, 'self run')) {
             return 'Express Self Run';
@@ -136,6 +206,10 @@ class Invoice extends Model
             return 'Express Self Run';
         }
 
+        if ($this->isExpressSharingProfit()) {
+            return 'Express Sharing Profit';
+        }
+
         if ($this->isExpressSewa()) {
             return 'Express Sewa';
         }
@@ -148,43 +222,42 @@ class Invoice extends Model
      */
     public function isExpressSelfRun(): bool
     {
-        $branchName = strtolower($this->cabang?->nama_cabang ?? '');
+        $branchName = strtolower($this->resolveCabangModel()?->nama_cabang ?? '');
         if (str_contains($branchName, 'express self run') || str_contains($branchName, 'self run')) {
             return true;
         }
-        if (str_contains($branchName, 'express sewa')) {
+        if (str_contains($branchName, 'express sewa') || str_contains($branchName, 'sharing profit')) {
             return false;
         }
 
-        // Cek relasi session report existing
-        $hasSelfRunReport = $this->sessionReports()
-            ->whereHas('cabang', fn ($q) => $q->where('nama_cabang', 'like', '%self run%'))
-            ->exists();
-        if ($hasSelfRunReport) {
+        if ($this->hasSessionReportBranchLike(['%self run%'])) {
             return true;
         }
-        $hasSewaReport = $this->sessionReports()
-            ->whereHas('cabang', fn ($q) => $q->where('nama_cabang', 'like', '%express sewa%'))
-            ->exists();
-        if ($hasSewaReport) {
+        if ($this->hasSessionReportBranchLike(['%express sewa%', '%sharing profit%'])) {
             return false;
         }
 
-        // Cek isi event name, notes, item description
-        $content = strtolower($this->event_name . ' ' . $this->notes);
-        if (str_contains($content, 'self run') || str_contains($content, 'selfrun') || str_contains($content, 'self-run')) {
+        return $this->matchesExpressKeywords(['self run', 'selfrun', 'self-run']);
+    }
+
+    /**
+     * Cek apakah invoice cocok untuk cabang Express Sharing Profit.
+     */
+    public function isExpressSharingProfit(): bool
+    {
+        $branchName = strtolower($this->resolveCabangModel()?->nama_cabang ?? '');
+        if (str_contains($branchName, 'sharing profit')) {
+            return true;
+        }
+        if (str_contains($branchName, 'express sewa') || str_contains($branchName, 'self run')) {
+            return false;
+        }
+
+        if ($this->hasSessionReportBranchLike(['%sharing profit%'])) {
             return true;
         }
 
-        $items = $this->relationLoaded('invoiceItems') ? $this->invoiceItems : $this->invoiceItems()->get();
-        foreach ($items as $item) {
-            $desc = strtolower($item->service_description ?? '');
-            if (str_contains($desc, 'self run') || str_contains($desc, 'selfrun') || str_contains($desc, 'self-run')) {
-                return true;
-            }
-        }
-
-        return false;
+        return $this->matchesExpressKeywords(['sharing profit', 'sharing-profit']);
     }
 
     /**
@@ -192,43 +265,74 @@ class Invoice extends Model
      */
     public function isExpressSewa(): bool
     {
-        $branchName = strtolower($this->cabang?->nama_cabang ?? '');
+        $branchName = strtolower($this->resolveCabangModel()?->nama_cabang ?? '');
         if (str_contains($branchName, 'express sewa')) {
             return true;
         }
-        if (str_contains($branchName, 'express self run') || str_contains($branchName, 'self run')) {
+        if (str_contains($branchName, 'express self run') || str_contains($branchName, 'self run') || str_contains($branchName, 'sharing profit')) {
             return false;
         }
 
-        // Cek relasi session report existing
-        $hasSelfRunReport = $this->sessionReports()
-            ->whereHas('cabang', fn ($q) => $q->where('nama_cabang', 'like', '%self run%'))
-            ->exists();
-        if ($hasSelfRunReport) {
+        if ($this->hasSessionReportBranchLike(['%self run%', '%sharing profit%'])) {
             return false;
         }
-        $hasSewaReport = $this->sessionReports()
-            ->whereHas('cabang', fn ($q) => $q->where('nama_cabang', 'like', '%express sewa%'))
-            ->exists();
-        if ($hasSewaReport) {
+        if ($this->hasSessionReportBranchLike(['%express sewa%'])) {
             return true;
         }
 
-        // Cek content tidak mengandung self run
+        return ! $this->matchesExpressKeywords(['self run', 'selfrun', 'self-run', 'sharing profit', 'sharing-profit']);
+    }
+
+    private function resolveCabangModel(): ?Cabang
+    {
+        if ($this->relationLoaded('cabang')) {
+            return $this->cabang;
+        }
+
+        return $this->cabang_id ? Cabang::withTrashed()->find($this->cabang_id) : null;
+    }
+
+    /**
+     * @param  array<int, string>  $likePatterns
+     */
+    private function hasSessionReportBranchLike(array $likePatterns): bool
+    {
+        return $this->sessionReports()
+            ->whereHas('cabang', function (Builder $q) use ($likePatterns): void {
+                foreach ($likePatterns as $idx => $pattern) {
+                    if ($idx === 0) {
+                        $q->where('nama_cabang', 'like', $pattern);
+                    } else {
+                        $q->orWhere('nama_cabang', 'like', $pattern);
+                    }
+                }
+            })
+            ->exists();
+    }
+
+    /**
+     * @param  array<int, string>  $keywords
+     */
+    private function matchesExpressKeywords(array $keywords): bool
+    {
         $content = strtolower($this->event_name . ' ' . $this->notes);
-        if (str_contains($content, 'self run') || str_contains($content, 'selfrun') || str_contains($content, 'self-run')) {
-            return false;
+        foreach ($keywords as $keyword) {
+            if (str_contains($content, $keyword)) {
+                return true;
+            }
         }
 
         $items = $this->relationLoaded('invoiceItems') ? $this->invoiceItems : $this->invoiceItems()->get();
         foreach ($items as $item) {
             $desc = strtolower($item->service_description ?? '');
-            if (str_contains($desc, 'self run') || str_contains($desc, 'selfrun') || str_contains($desc, 'self-run')) {
-                return false;
+            foreach ($keywords as $keyword) {
+                if (str_contains($desc, $keyword)) {
+                    return true;
+                }
             }
         }
 
-        return true;
+        return false;
     }
 
     /**

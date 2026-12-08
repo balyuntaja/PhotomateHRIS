@@ -441,7 +441,7 @@ class InvoiceSummaryDashboardTest extends TestCase
     {
         Carbon::setTestNow(Carbon::parse('2026-10-05 09:00:00', 'Asia/Jakarta'));
 
-        $statuses = ['Belum Dibayar', 'Sebagian Dibayar', 'Lunas', 'Draft'];
+        $statuses = ['Belum Dibayar', 'Sebagian Dibayar', 'Lunas'];
 
         for ($i = 1; $i <= 8; $i++) {
             $day = str_pad((string) (9 + $i), 2, '0', STR_PAD_LEFT);
@@ -458,6 +458,17 @@ class InvoiceSummaryDashboardTest extends TestCase
                 'status' => $status,
             ]);
         }
+
+        // Invoice berstatus Draft tidak boleh muncul pada Event 30 Hari ke Depan
+        $this->makeInvoice([
+            'invoice_number' => 'INV-DRAFT-EXCLUDED',
+            'event_name' => 'Agenda Draft Tersembunyi',
+            'client_name' => 'Klien Draft',
+            'event_date' => '2026-10-12',
+            'event_end_date' => '2026-10-12',
+            'total' => 9999000,
+            'status' => 'Draft',
+        ]);
 
         $this->actingAs($this->makeSuperAdmin());
 
@@ -477,11 +488,11 @@ class InvoiceSummaryDashboardTest extends TestCase
             ])
             ->assertSee('Sebagian Dibayar')
             ->assertSee('Lunas')
-            ->assertSee('Draft')
+            ->assertDontSee('Agenda Draft Tersembunyi')
+            ->assertDontSeeHtml('data-upcoming-event="INV-DRAFT-EXCLUDED"')
             ->assertSeeHtml('bg-orange-50 text-orange-700')
             ->assertSeeHtml('bg-blue-50 text-blue-700')
             ->assertSeeHtml('bg-emerald-50 text-emerald-700')
-            ->assertSeeHtml('bg-gray-100 text-gray-600')
             ->assertSeeHtml('data-upcoming-event="INV-AGENDA-001"')
             ->assertSeeHtml('data-upcoming-event="INV-AGENDA-006"')
             ->assertDontSeeHtml('data-upcoming-event="INV-AGENDA-007"')

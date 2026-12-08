@@ -5,6 +5,7 @@ namespace App\Filament\Resources;
 use App\Filament\Resources\InvoiceResource\Pages;
 use App\Models\Invoice;
 use App\Models\Karyawan;
+use App\Models\Schedule;
 use App\Utils\RupiahHelper;
 use Carbon\Carbon;
 use Closure;
@@ -70,9 +71,13 @@ class InvoiceResource extends Resource
                             ->columnSpan(1),
                         Select::make('cabang_id')
                             ->label('Cabang Layanan (Express)')
-                            ->options(\App\Models\Cabang::whereIn('nama_cabang', ['Express Sewa', 'Express Self Run'])->pluck('nama_cabang', 'cabang_id'))
+                            ->options(\App\Models\Cabang::whereIn('nama_cabang', [
+                                'Express Sewa',
+                                'Express Self Run',
+                                'Express Sharing Profit',
+                            ])->orderBy('nama_cabang')->pluck('nama_cabang', 'cabang_id'))
                             ->searchable()
-                            ->placeholder('Pilih Cabang (Express Sewa / Express Self Run)')
+                            ->placeholder('Pilih Cabang (Express Sewa / Express Self Run / Express Sharing Profit)')
                             ->visible(fn () => \Illuminate\Support\Facades\Schema::hasColumn('invoices', 'cabang_id'))
                             ->nullable()
                             ->columnSpan(1),
@@ -467,6 +472,24 @@ class InvoiceResource extends Resource
                         default => 'gray',
                     })
                     ->searchable(),
+                TextColumn::make('schedule_sync_badge')
+                    ->label('Schedule CMS')
+                    ->badge()
+                    ->state(function (Invoice $record): string {
+                        if (! $record->canBeScheduled()) {
+                            return $record->isDraft() ? 'Draft (Tidak Masuk CMS)' : 'Nonaktif';
+                        }
+
+                        return $record->hasActiveSchedule() ? 'Terjadwal' : 'Belum Terjadwal';
+                    })
+                    ->color(function (Invoice $record): string {
+                        if (! $record->canBeScheduled()) {
+                            return 'gray';
+                        }
+
+                        return $record->hasActiveSchedule() ? 'success' : 'warning';
+                    })
+                    ->toggleable(),
             ])
             ->filters([
                 SelectFilter::make('status')
@@ -482,6 +505,27 @@ class InvoiceResource extends Resource
                 ActionGroup::make([
                     ViewAction::make(),
                     EditAction::make(),
+                    Action::make('createSchedule')
+                        ->label('Buat Schedule CMS')
+                        ->icon('heroicon-o-calendar-days')
+                        ->color('success')
+                        ->url(fn(Invoice $record): string => ScheduleResource::getUrl('create', ['invoice_id' => $record->getKey()]))
+                        ->authorize(fn(): bool => ScheduleResource::canAccess() && ScheduleResource::canCreate())
+                        ->visible(fn(Invoice $record): bool => $record->canBeScheduled()
+                            && filled($record->event_date)
+                            && ! $record->hasActiveSchedule()
+                            && ScheduleResource::canAccess()
+                            && ScheduleResource::canCreate()),
+                    Action::make('viewSchedule')
+                        ->label('Lihat Schedule CMS')
+                        ->icon('heroicon-o-calendar')
+                        ->color('primary')
+                        ->url(fn(Invoice $record): string => ScheduleResource::getUrl('edit', ['record' => $record->schedule?->getKey()]))
+                        ->authorize(fn(Invoice $record): bool => $record->schedule instanceof Schedule && ScheduleResource::canAccess() && ScheduleResource::canView($record->schedule))
+                        ->visible(fn(Invoice $record): bool => $record->hasActiveSchedule()
+                            && $record->schedule instanceof Schedule
+                            && ScheduleResource::canAccess()
+                            && ScheduleResource::canView($record->schedule)),
                     Action::make('duplicate')
                         ->label('Duplicate Invoice')
                         ->icon('heroicon-o-document-duplicate')

@@ -26,7 +26,8 @@ class ChatbotController extends Controller
             $knowledgeBase = file_exists($filePath) ? file_get_contents($filePath) : 'Informasi jasa sewa photobooth premium Malang.';
 
             // 2. Ambil Jadwal Dinamis dari Database
-            $schedules = Schedule::where('end_date', '>=', now())
+            $schedules = Schedule::active()
+                ->where('end_date', '>=', now())
                 ->orderBy('start_date')
                 ->get()
                 ->map(function ($s) {

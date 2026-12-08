@@ -43,8 +43,10 @@ class AppServiceProvider extends ServiceProvider
         \Illuminate\Support\Facades\Gate::policy(\App\Models\ExpressEvent::class, \App\Policies\ExpressEventPolicy::class);
         \Illuminate\Support\Facades\Gate::policy(\App\Models\BoothSessionHpp::class, \App\Policies\BoothSessionHppPolicy::class);
         \Illuminate\Support\Facades\Gate::policy(\App\Models\Invoice::class, \App\Policies\InvoicePolicy::class);
+        \Illuminate\Support\Facades\Gate::policy(\App\Models\Schedule::class, \App\Policies\SchedulePolicy::class);
 
         \App\Models\Invoice::observe(\App\Observers\InvoiceObserver::class);
+        \App\Models\Schedule::observe(\App\Observers\ScheduleObserver::class);
 
         DateTimePicker::configureUsing(fn(DateTimePicker $component) => $component->native(false));
 

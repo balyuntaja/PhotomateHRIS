@@ -11,11 +11,19 @@ class SchedulePolicy
     use HandlesAuthorization;
 
     /**
+     * Authorize full CMS schedule actions for Admin and Super Admin roles or explicit permissions.
+     */
+    private function canManage(Karyawan $karyawan, string $permission): bool
+    {
+        return $karyawan->isAdminOrSuperAdmin() || $karyawan->can($permission);
+    }
+
+    /**
      * Determine whether the karyawan can view any models.
      */
     public function viewAny(Karyawan $karyawan): bool
     {
-        return $karyawan->can('view_any_schedule');
+        return $this->canManage($karyawan, 'view_any_schedule');
     }
 
     /**
@@ -23,7 +31,7 @@ class SchedulePolicy
      */
     public function view(Karyawan $karyawan, Schedule $schedule): bool
     {
-        return $karyawan->can('view_schedule');
+        return $this->canManage($karyawan, 'view_schedule');
     }
 
     /**
@@ -31,7 +39,7 @@ class SchedulePolicy
      */
     public function create(Karyawan $karyawan): bool
     {
-        return $karyawan->can('create_schedule');
+        return $this->canManage($karyawan, 'create_schedule');
     }
 
     /**
@@ -39,7 +47,7 @@ class SchedulePolicy
      */
     public function update(Karyawan $karyawan, Schedule $schedule): bool
     {
-        return $karyawan->can('update_schedule');
+        return $this->canManage($karyawan, 'update_schedule');
     }
 
     /**
@@ -47,7 +55,7 @@ class SchedulePolicy
      */
     public function delete(Karyawan $karyawan, Schedule $schedule): bool
     {
-        return $karyawan->can('delete_schedule');
+        return $this->canManage($karyawan, 'delete_schedule');
     }
 
     /**
@@ -55,7 +63,7 @@ class SchedulePolicy
      */
     public function deleteAny(Karyawan $karyawan): bool
     {
-        return $karyawan->can('delete_any_schedule');
+        return $this->canManage($karyawan, 'delete_any_schedule');
     }
 
     /**
@@ -63,7 +71,7 @@ class SchedulePolicy
      */
     public function forceDelete(Karyawan $karyawan, Schedule $schedule): bool
     {
-        return $karyawan->can('force_delete_schedule');
+        return $this->canManage($karyawan, 'force_delete_schedule');
     }
 
     /**
@@ -71,7 +79,7 @@ class SchedulePolicy
      */
     public function forceDeleteAny(Karyawan $karyawan): bool
     {
-        return $karyawan->can('force_delete_any_schedule');
+        return $this->canManage($karyawan, 'force_delete_any_schedule');
     }
 
     /**
@@ -79,7 +87,7 @@ class SchedulePolicy
      */
     public function restore(Karyawan $karyawan, Schedule $schedule): bool
     {
-        return $karyawan->can('restore_schedule');
+        return $this->canManage($karyawan, 'restore_schedule');
     }
 
     /**
@@ -87,7 +95,7 @@ class SchedulePolicy
      */
     public function restoreAny(Karyawan $karyawan): bool
     {
-        return $karyawan->can('restore_any_schedule');
+        return $this->canManage($karyawan, 'restore_any_schedule');
     }
 
     /**
@@ -95,7 +103,7 @@ class SchedulePolicy
      */
     public function replicate(Karyawan $karyawan, Schedule $schedule): bool
     {
-        return $karyawan->can('replicate_schedule');
+        return $this->canManage($karyawan, 'replicate_schedule');
     }
 
     /**
@@ -103,6 +111,6 @@ class SchedulePolicy
      */
     public function reorder(Karyawan $karyawan): bool
     {
-        return $karyawan->can('reorder_schedule');
+        return $this->canManage($karyawan, 'reorder_schedule');
     }
 }
