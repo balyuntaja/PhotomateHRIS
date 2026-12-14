@@ -13,24 +13,24 @@ Layanan sewa photobooth lengkap dengan cetak unlimited, template kustom, backgro
 - **Durasi Operasional:** 2 Jam
 - **Cetak Foto 4R:** UNLIMITED
 - **Desain Template:** Request Design Sesuai Tema Acara
-- **Harga Normal:** Rp 1.800.000
-- **Harga Nett:** Rp 1.599.000
+- **Harga Normal:** Rp 2.100.000
+- **Harga Nett:** Rp 1.899.000
 - **Fitur Tambahan:** Background standard, Properti unik & lucu, Kru profesional, Semua file via link. (Tanpa paper frame).
 
 ### Paket Gold (Paling Populer)
 - **Durasi Operasional:** 3 Jam
 - **Cetak Foto 4R:** UNLIMITED
 - **Desain Template:** Request Design Sesuai Tema Acara
-- **Harga Normal:** Rp 2.600.000
-- **Harga Nett:** Rp 2.199.000
+- **Harga Normal:** Rp 2.900.000
+- **Harga Nett:** Rp 2.499.000
 - **Fitur Tambahan:** Background standard, Properti unik & lucu, Kru profesional, Semua file via link, **Termasuk Paper Frame**.
 
 ### Paket Platinum
 - **Durasi Operasional:** 4 Jam
 - **Cetak Foto 4R:** UNLIMITED
 - **Desain Template:** Request Design Sesuai Tema Acara
-- **Harga Normal:** Rp 2.700.000
-- **Harga Nett:** Rp 2.699.000
+- **Harga Normal:** Rp 3.700.000
+- **Harga Nett:** Rp 2.999.000
 - **Fitur Tambahan:** Background standard, Properti unik & lucu, Kru profesional, Semua file via link, **Termasuk Paper Frame**.
 
 ---
@@ -44,12 +44,11 @@ Sistem di mana panitia event mengelola langsung penjualan sesi foto, sementara P
 - Konsep self-service photobox interaktif
 - Free transport area Malang Raya
 
-### Simulasi Harga & Proyeksi Keuntungan
-- **Durasi 2 Jam:** Harga Sewa Rp 700.000 | Proyeksi Keuntungan up to Rp 1.000.000
-- **Durasi 3 Jam:** Harga Sewa Rp 1.000.000 | Proyeksi Keuntungan up to Rp 1.250.000
-- **Durasi 4 Jam:** Harga Sewa Rp 1.250.000 | Proyeksi Keuntungan up to Rp 1.800.000
-- **Durasi 5 Jam:** Harga Sewa Rp 1.500.000 | Proyeksi Keuntungan up to Rp 2.400.000
-- **Durasi 6 Jam:** Harga Sewa Rp 1.800.000 | Proyeksi Keuntungan up to Rp 2.800.000
+### Simulasi Harga & Cashback
+- **Durasi 3 Jam:** Harga Sewa Rp 1.700.000 | Cashback up to Rp 1.950.000
+- **Durasi 4 Jam:** Harga Sewa Rp 1.950.000 | Cashback up to Rp 2.600.000
+- **Durasi 5 Jam:** Harga Sewa Rp 2.200.000 | Cashback up to Rp 3.300.000
+- **Durasi 6 Jam:** Harga Sewa Rp 2.500.000 | Cashback up to Rp 3.750.000
 
 ---
 

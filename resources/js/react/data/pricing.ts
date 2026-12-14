@@ -28,8 +28,8 @@ export const pricingPlans: PricingPlan[] = [
       filesViaLink: true,
       paperFrame: false,
     },
-    nettPrice: "1.599.000",
-    originalPrice: "1.800.000",
+    nettPrice: "1.899.000",
+    originalPrice: "2.100.000",
   },
   {
     name: "Gold",
@@ -43,8 +43,8 @@ export const pricingPlans: PricingPlan[] = [
       filesViaLink: true,
       paperFrame: true,
     },
-    nettPrice: "2.199.000",
-    originalPrice: "2.600.000",
+    nettPrice: "2.499.000",
+    originalPrice: "2.900.000",
     isPopular: true,
   },
   {
@@ -59,17 +59,16 @@ export const pricingPlans: PricingPlan[] = [
       filesViaLink: true,
       paperFrame: true,
     },
-    nettPrice: "2.699.000",
-    originalPrice: "2.700.000",
+    nettPrice: "2.999.000",
+    originalPrice: "3.700.000",
   },
 ];
 
 export const selfRunRows = [
-  { duration: "2 Jam", price: "Rp 700.000", profit: "Up to Rp 1.000.000" },
-  { duration: "3 Jam", price: "Rp 1.100.000", profit: "Up to Rp 1.250.000" },
-  { duration: "4 Jam", price: "Rp 1.350.000", profit: "Up to Rp 1.800.000" },
-  { duration: "5 Jam", price: "Rp 1.600.000", profit: "Up to Rp 2.400.000" },
-  { duration: "6 Jam", price: "Rp 1.900.000", profit: "Up to Rp 2.800.000" },
+  { duration: "3 Jam", price: "Rp 1.700.000", profit: "Up to Rp 1.950.000" },
+  { duration: "4 Jam", price: "Rp 1.950.000", profit: "Up to Rp 2.600.000" },
+  { duration: "5 Jam", price: "Rp 2.200.000", profit: "Up to Rp 3.300.000" },
+  { duration: "6 Jam", price: "Rp 2.500.000", profit: "Up to Rp 3.750.000" },
 ];
 
 export const sharingOneDevice = [
@@ -77,13 +76,13 @@ export const sharingOneDevice = [
     schema: "A",
     sessions: "51 – 100",
     split: "Photomate 85% · Panitia 15%",
-    price: "Rp 25.000",
+    price: "Rp 30.000",
   },
   {
     schema: "B",
     sessions: "100 – tak hingga",
     split: "Photomate 80% · Panitia 20%",
-    price: "Rp 25.000",
+    price: "Rp 30.000",
   },
 ];
 
@@ -92,19 +91,19 @@ export const sharingTwoDevice = [
     schema: "A",
     sessions: "0 – 100",
     split: "Photomate 100% · Panitia 0%",
-    price: "Rp 20.000 – Rp 25.000",
+    price: "Rp 25.000 – Rp 35.000",
   },
   {
     schema: "B",
     sessions: "101 – 150",
     split: "Photomate 90% · Panitia 10%",
-    price: "Rp 20.000 – Rp 25.000",
+    price: "Rp 25.000 – Rp 35.000",
   },
   {
     schema: "C",
     sessions: "151 – tak hingga",
     split: "Photomate 80% · Panitia 20%",
-    price: "Rp 20.000 – Rp 25.000",
+    price: "Rp 25.000 – Rp 35.000",
   },
 ];
 

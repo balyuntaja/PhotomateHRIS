@@ -1,3 +1,5 @@
+import { pricingPlans } from "../data/pricing";
+
 export interface RecommendationInput {
   days: number;
   guestsPerDay: number;
@@ -33,12 +35,17 @@ export interface RecommendationResult {
   combinations: CombinationResult[];
 }
 
-// Pricing mapping from pricing.ts: Silver (2 Jam: 1.599.000), Gold (3 Jam: 2.199.000), Platinum (4 Jam: 2.699.000)
-const PACKAGE_BASE_PRICES: Record<number, number> = {
-  2: 1599000,
-  3: 2199000,
-  4: 2699000,
-};
+function parseRupiahDigits(value: string): number {
+  const digits = value.replace(/\D/g, "");
+  return digits ? Number(digits) : 0;
+}
+
+// Derived from pricingPlans in pricing.ts so recommendation estimates match /pricing/sewa.
+const PACKAGE_BASE_PRICES: Record<number, number> = Object.fromEntries(
+  pricingPlans
+    .map((plan) => [parseInt(plan.duration, 10), parseRupiahDigits(plan.nettPrice)] as const)
+    .filter(([hours, price]) => Number.isFinite(hours) && hours > 0 && price > 0)
+);
 
 function calculatePrice(devices: number, hours: number, days: number) {
   const basePrice = PACKAGE_BASE_PRICES[hours] || 0;

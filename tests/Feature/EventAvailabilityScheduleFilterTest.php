@@ -7,6 +7,8 @@ use App\Models\Schedule;
 use App\Services\InvoiceScheduleSyncService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
 
 class EventAvailabilityScheduleFilterTest extends TestCase
@@ -139,5 +141,45 @@ class EventAvailabilityScheduleFilterTest extends TestCase
         $cmsData = $response->viewData('cmsData');
         $this->assertSame([], $cmsData['schedules']->all());
         $this->assertSame(1, Schedule::count());
+    }
+
+    public function test_halaman_ketersediaan_tetap_berfungsi_ketika_kolom_deleted_at_dan_is_active_belum_dimigrasi(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-14 15:30:00', 'Asia/Jakarta'));
+
+        $migration = require database_path('migrations/2026_12_08_100100_add_invoice_and_service_fields_to_schedules_table.php');
+        $migration->down();
+
+        $this->assertFalse(Schema::hasColumn('schedules', 'deleted_at'));
+        $this->assertFalse(Schema::hasColumn('schedules', 'is_active'));
+
+        DB::table('schedules')->insert([
+            [
+                'title' => 'Event Lampau Sebelum Migrasi',
+                'start_date' => '2026-12-10',
+                'end_date' => '2026-12-11',
+                'used' => 1,
+                'capacity' => 2,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'title' => 'Event Aktif Sebelum Migrasi',
+                'start_date' => '2026-12-15',
+                'end_date' => '2026-12-16',
+                'used' => 1,
+                'capacity' => 2,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+
+        $response = $this->get('/availability');
+        $response->assertOk();
+
+        $cmsData = $response->viewData('cmsData');
+        $returnedTitles = collect($cmsData['schedules'])->pluck('title')->all();
+
+        $this->assertSame(['Event Aktif Sebelum Migrasi'], $returnedTitles);
     }
 }

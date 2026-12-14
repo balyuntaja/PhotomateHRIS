@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -131,7 +132,17 @@ class Schedule extends Model
      */
     public function scopeActive(Builder $query): Builder
     {
-        if (! Schema::hasColumn('schedules', 'is_active')) {
+        $columns = array_map(
+            'strtolower',
+            Schema::connection($this->getConnectionName())->getColumnListing($this->getTable())
+        );
+
+        // Jaga kompatibilitas query publik sebelum migrasi softDeletes & kolom baru dijalankan.
+        if (! in_array(strtolower($this->getDeletedAtColumn()), $columns, true)) {
+            $query->withoutGlobalScope(SoftDeletingScope::class);
+        }
+
+        if (! in_array('is_active', $columns, true)) {
             return $query;
         }
 

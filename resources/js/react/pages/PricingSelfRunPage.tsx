@@ -98,7 +98,7 @@ const PricingSelfRunPage: React.FC = () => {
                   <th className="px-4 py-3 rounded-l-2xl">Durasi (Jam)</th>
                   <th className="px-4 py-3">Harga Sewa</th>
                   <th className="px-4 py-3 rounded-r-2xl">
-                    Proyeksi Keuntungan
+                    Cashback
                   </th>
                 </tr>
               </thead>
@@ -120,7 +120,7 @@ const PricingSelfRunPage: React.FC = () => {
           </div>
 
           <p className="text-xs text-gray-500 mt-4">
-            *Proyeksi keuntungan bersifat estimasi dan dapat berbeda tergantung
+            *Cashback bersifat estimasi dan dapat berbeda tergantung
             harga jual per sesi di event.
           </p>
         </section>
