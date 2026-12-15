@@ -64,6 +64,13 @@ class TransactionsRelationManager extends RelationManager
                     ->alignCenter()
                     ->weight('semibold'),
 
+                Tables\Columns\TextColumn::make('reference_number')
+                    ->label('Referensi Rekap')
+                    ->placeholder('-')
+                    ->badge()
+                    ->color('info')
+                    ->toggleable(),
+
                 Tables\Columns\TextColumn::make('user_name')
                     ->label('Pengguna')
                     ->placeholder('-')

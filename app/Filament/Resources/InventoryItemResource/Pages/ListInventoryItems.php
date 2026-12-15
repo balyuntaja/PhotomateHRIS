@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\InventoryItemResource\Pages;
 
+use App\Filament\Pages\InventoryOverview;
 use App\Filament\Resources\InventoryItemResource;
 use App\Filament\Resources\InventoryTransactionResource;
 use App\Filament\Resources\Pages\ListRecords;
@@ -12,6 +13,13 @@ class ListInventoryItems extends ListRecords
     protected static string $resource = InventoryItemResource::class;
 
     protected static ?string $title = 'Daftar Barang';
+
+    public function mount(): void
+    {
+        abort_unless(static::getResource()::canViewAny(), 403);
+
+        $this->redirect(InventoryOverview::getUrl());
+    }
 
     protected function getHeaderActions(): array
     {

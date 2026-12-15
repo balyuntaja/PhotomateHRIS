@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\InventoryTransactionResource\Pages;
 
+use App\Filament\Pages\InventoryOverview;
 use App\Filament\Resources\InventoryTransactionResource;
 use App\Filament\Resources\Pages\ListRecords;
 use App\Services\SessionReportInventoryService;
@@ -14,6 +15,13 @@ class ListInventoryTransactions extends ListRecords
     protected static string $resource = InventoryTransactionResource::class;
 
     protected static ?string $title = 'Riwayat Stok';
+
+    public function mount(): void
+    {
+        abort_unless(static::getResource()::canViewAny(), 403);
+
+        $this->redirect(InventoryOverview::getUrl());
+    }
 
     protected function getHeaderActions(): array
     {

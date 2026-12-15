@@ -55,16 +55,14 @@ class InventoryStockPage extends Page implements HasTable
 
     public static function shouldRegisterNavigation(): bool
     {
-        return static::canAccess();
+        return false;
     }
 
     public function mount(): void
     {
-        $tab = request()->query('tab');
+        abort_unless(static::canAccess(), 403);
 
-        $this->activeTab = in_array($tab, [self::TAB_ITEMS, self::TAB_STOCKS], true)
-            ? $tab
-            : self::TAB_ITEMS;
+        $this->redirect(InventoryOverview::getUrl());
     }
 
     public function setActiveTab(string $tab): void

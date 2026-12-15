@@ -1,80 +1,55 @@
 <x-filament-panels::page>
     @php($summary = $this->getSummaryData())
-    @php($recentTransactions = $this->getRecentTransactions())
+    @php($attentionItems = $this->getAttentionItems())
 
-    <div class="space-y-6">
-        <x-filament::section>
-            <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-                <div class="max-w-xl">
-                    <h2 class="text-base font-semibold text-gray-950 dark:text-white">Filter Cabang</h2>
-                    <p class="text-sm text-gray-500 dark:text-gray-400">
-                        Pilih seluruh cabang atau cabang tertentu untuk melihat kondisi persediaan secara terpusat.
-                    </p>
-                </div>
-
-                <div class="w-full max-w-xs">
-                    {{ $this->form }}
-                </div>
-            </div>
-        </x-filament::section>
-
-        @if ($summary['active_master_items'] === 0)
+    <div class="space-y-8">
+        {{-- A. Ringkasan Inventory --}}
+        <section id="ringkasan" class="space-y-4">
             <x-filament::section>
-                <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
-                        <h3 class="text-base font-semibold text-gray-950 dark:text-white">Belum ada barang</h3>
+                <div class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+                    <div class="max-w-2xl">
+                        <h2 class="text-base font-semibold text-gray-950 dark:text-white">Ringkasan Inventory</h2>
                         <p class="text-sm text-gray-500 dark:text-gray-400">
-                            Tambahkan master barang terlebih dahulu untuk mulai memantau persediaan.
+                            {{ $summary['cabang_id'] ? 'Menampilkan kondisi cabang terpilih' : 'Menampilkan kondisi seluruh cabang' }}
+                            · pilih cabang untuk menyaring ringkasan, persediaan, dan riwayat stok sekaligus.
                         </p>
                     </div>
 
-                    <x-filament::button
-                        tag="a"
-                        href="{{ \App\Filament\Resources\InventoryItemResource::getUrl('create') }}"
-                        icon="heroicon-m-plus"
-                    >
-                        Tambah Barang
-                    </x-filament::button>
+                    <div class="w-full md:max-w-xs">
+                        {{ $this->form }}
+                    </div>
                 </div>
             </x-filament::section>
-        @elseif ($summary['total_items'] === 0)
-            <x-filament::section>
-                <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+
+            @if ($summary['active_master_items'] === 0)
+                <x-filament::section>
+                    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                            <h3 class="text-base font-semibold text-gray-950 dark:text-white">Belum ada barang</h3>
+                            <p class="text-sm text-gray-500 dark:text-gray-400">
+                                Tambahkan master barang terlebih dahulu untuk mulai memantau persediaan.
+                            </p>
+                        </div>
+
+                        <x-filament::button
+                            wire:click="mountAction('tambah_barang')"
+                            icon="heroicon-m-plus"
+                        >
+                            Tambah Barang
+                        </x-filament::button>
+                    </div>
+                </x-filament::section>
+            @elseif ($summary['total_items'] === 0)
+                <x-filament::section>
                     <div>
                         <h3 class="text-base font-semibold text-gray-950 dark:text-white">Belum ada barang pada cabang ini</h3>
                         <p class="text-sm text-gray-500 dark:text-gray-400">
                             Master barang sudah tersedia, tetapi belum ada yang didaftarkan pada cabang yang dipilih.
-                            Barang yang belum terdaftar tidak dihitung sebagai stok habis.
+                            Gunakan tombol <strong>Daftarkan ke Cabang</strong> pada Daftar Persediaan di bawah untuk menambahkan distribusi cabang.
                         </p>
                     </div>
-
-                    <x-filament::button
-                        tag="a"
-                        href="{{ \App\Filament\Pages\InventoryStockPage::getUrl(['tab' => 'barang']) }}"
-                        icon="heroicon-m-archive-box"
-                        color="gray"
-                    >
-                        Kelola Barang
-                    </x-filament::button>
-                </div>
-            </x-filament::section>
-        @endif
-
-        <section>
-            <div class="pm-section-head">
-                <div>
-                    <h3 class="pm-section-title">Ringkasan Persediaan</h3>
-                    <p class="pm-section-subtitle">
-                        {{ $summary['cabang_id'] ? 'Kondisi cabang terpilih' : 'Kondisi seluruh cabang' }}
-                        · dihitung dari data stok aktual.
-                    </p>
-                </div>
-
-                <a href="{{ \App\Filament\Pages\InventoryStockPage::getUrl(['tab' => 'barang']) }}" class="pm-section-link">
-                    Kelola barang
-                    <x-filament::icon icon="heroicon-m-arrow-right" class="h-3.5 w-3.5" />
-                </a>
-            </div>
+                </x-filament::section>
+            @endif
 
             <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <div class="pm-stat-card pm-stat-card--primary">
@@ -145,98 +120,70 @@
                     </span>
                 </div>
             </div>
-        </section>
 
-        <section>
-            <div class="pm-section-head">
-                <div>
-                    <h3 class="pm-section-title">Stok yang Memerlukan Perhatian</h3>
-                    <p class="pm-section-subtitle">
-                        Barang dengan stok habis atau berada pada/di bawah batas minimum per cabang.
-                        Hanya barang yang sudah terdaftar pada cabang yang dihitung; barang yang belum
-                        terdaftar tidak dianggap stok habis.
-                    </p>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-                    <a href="{{ \App\Filament\Pages\InventoryStockPage::getUrl(['tab' => 'cabang']) }}" class="pm-section-link">
-                        Distribusi per cabang
-                        <x-filament::icon icon="heroicon-m-arrow-right" class="h-3.5 w-3.5" />
-                    </a>
-
-                    <a href="{{ \App\Filament\Resources\InventoryTransactionResource::getUrl('create') }}" class="pm-section-link">
-                        Catat transaksi
-                        <x-filament::icon icon="heroicon-m-arrow-right" class="h-3.5 w-3.5" />
-                    </a>
-                </div>
-            </div>
-
-            {{ $this->table }}
-        </section>
-
-        <section>
-            <div class="pm-section-head">
-                <div>
-                    <h3 class="pm-section-title">Aktivitas Transaksi Terbaru</h3>
-                    <p class="pm-section-subtitle">
-                        Pencatatan barang masuk, barang keluar, dan penyesuaian stok terbaru pada cakupan filter.
-                    </p>
-                </div>
-
-                <a href="{{ \App\Filament\Resources\InventoryTransactionResource::getUrl('index') }}" class="pm-section-link">
-                    Lihat riwayat stok
-                    <x-filament::icon icon="heroicon-m-arrow-right" class="h-3.5 w-3.5" />
-                </a>
-            </div>
-
-            <div class="pm-panel">
-                @if ($recentTransactions->isEmpty())
-                    <div class="pm-empty">
-                        <span class="pm-empty-icon">
-                            <x-filament::icon icon="heroicon-o-clock" class="h-5 w-5" />
-                        </span>
-                        <p class="pm-empty-title">Belum ada aktivitas stok</p>
-                        <p class="pm-empty-text">
-                            Transaksi barang masuk, barang keluar, dan penyesuaian akan tampil di sini.
-                        </p>
+            @if ($attentionItems->isNotEmpty())
+                <div class="pm-panel">
+                    <div class="pm-panel-header">
+                        <div>
+                            <h3 class="pm-panel-title">Perlu Perhatian Segera</h3>
+                            <p class="pm-panel-subtitle">
+                                Daftar barang dengan stok habis atau mencapai batas minimum pada cakupan filter saat ini.
+                            </p>
+                        </div>
                     </div>
-                @else
-                    <div class="pm-activity-list">
-                        @foreach ($recentTransactions as $transaction)
-                            <div class="pm-activity-item" wire:key="recent-transaction-{{ $transaction->id }}">
-                                <span class="pm-avatar">
-                                    <x-filament::icon
-                                        :icon="\App\Models\InventoryTransaction::TYPE_ICONS[$transaction->jenis_transaksi] ?? 'heroicon-m-arrows-right-left'"
-                                        class="h-4 w-4"
-                                    />
-                                </span>
-
-                                <div class="min-w-0 flex-1">
-                                    <p class="pm-activity-title">
-                                        {{ $transaction->item?->nama_barang ?? 'Barang tidak tersedia' }}
-                                    </p>
-                                    <p class="pm-activity-meta">
-                                        {{ $transaction->jenis_label }}
-                                        · {{ $transaction->inventory_branch_label }}
-                                        · {{ $transaction->created_at?->format('d M Y H:i') }}
-                                        @if (filled($transaction->user_name))
-                                            · {{ $transaction->user_name }}
-                                        @endif
-                                    </p>
+                    <div class="pm-panel-body">
+                        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            @foreach ($attentionItems as $stock)
+                                <div
+                                    wire:key="attention-stock-{{ $stock->inventory_item_id }}-{{ $stock->cabang_id }}"
+                                    class="flex items-center justify-between gap-3 rounded-xl border border-gray-200/80 px-3.5 py-2.5 dark:border-white/10"
+                                >
+                                    <div class="min-w-0">
+                                        <p class="truncate text-sm font-semibold text-gray-950 dark:text-white">
+                                            {{ $stock->item?->nama_barang ?? '-' }}
+                                        </p>
+                                        <p class="text-xs text-gray-500 dark:text-gray-400">
+                                            {{ $stock->inventory_branch_label }} · Stok: {{ number_format((int) $stock->jumlah, 0, ',', '.') }} {{ $stock->item?->satuan ?? '' }} (Min: {{ number_format((int) $stock->min_stok, 0, ',', '.') }})
+                                        </p>
+                                    </div>
+                                    <x-filament::badge :color="$stock->status_color">
+                                        {{ $stock->status_label }}
+                                    </x-filament::badge>
                                 </div>
-
-                                <span class="pm-attention-amount">
-                                    @if ($transaction->jumlah_masuk > 0)
-                                        +{{ number_format($transaction->jumlah_masuk, 0, ',', '.') }}
-                                    @else
-                                        -{{ number_format($transaction->jumlah_keluar, 0, ',', '.') }}
-                                    @endif
-                                </span>
-                            </div>
-                        @endforeach
+                            @endforeach
+                        </div>
                     </div>
-                @endif
+                </div>
+            @endif
+        </section>
+
+        {{-- B. Daftar Persediaan --}}
+        <section id="persediaan" class="space-y-3">
+            <div class="pm-section-head">
+                <div>
+                    <h3 class="pm-section-title">Daftar Persediaan</h3>
+                    <p class="pm-section-subtitle">
+                        Pantau stok per barang dan cabang, kelola informasi barang, batas minimum, serta distribusi cabang.
+                    </p>
+                </div>
             </div>
+
+            @livewire(\App\Livewire\InventoryStockTable::class, ['initialCabangId' => $this->data['cabang_id'] ?? null])
+        </section>
+
+        {{-- C. Riwayat Transaksi Stok --}}
+        <section id="riwayat-stok" class="space-y-3">
+            <div class="pm-section-head">
+                <div>
+                    <h3 class="pm-section-title">Riwayat Transaksi Stok</h3>
+                    <p class="pm-section-subtitle">
+                        Seluruh mutasi barang masuk, barang keluar, penyesuaian, serta sinkronisasi otomatis dari Rekap Sesi.
+                        Edit atau penghapusan transaksi manual otomatis menghitung ulang saldo stok.
+                    </p>
+                </div>
+            </div>
+
+            @livewire(\App\Livewire\InventoryTransactionsTable::class, ['initialCabangId' => $this->data['cabang_id'] ?? null])
         </section>
     </div>
 </x-filament-panels::page>

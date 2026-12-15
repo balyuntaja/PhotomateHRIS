@@ -2,7 +2,6 @@
 
 namespace App\Filament\Pages;
 
-use App\Filament\Concerns\GroupedStockRecordResolver;
 use App\Filament\Resources\InventoryItemResource;
 use App\Filament\Resources\InventoryTransactionResource;
 use App\Models\InventoryStock;
@@ -12,31 +11,30 @@ use App\Utils\InventoryAccess;
 use App\Utils\InventoryBranches;
 use Filament\Actions;
 use Filament\Forms;
+use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Forms\Contracts\HasForms;
 use Filament\Forms\Form;
+use Filament\Notifications\Notification;
 use Filament\Pages\Page;
-use Filament\Tables;
-use Filament\Tables\Concerns\InteractsWithTable;
-use Filament\Tables\Contracts\HasTable;
-use Filament\Tables\Table;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\On;
 
-class InventoryOverview extends Page implements HasForms, HasTable
+class InventoryOverview extends Page implements HasForms
 {
-    use InteractsWithTable;
+    use InteractsWithForms;
 
     protected static ?string $navigationIcon = 'heroicon-o-cube';
 
-    protected static ?string $navigationLabel = 'Ringkasan';
+    protected static ?string $navigationLabel = 'Inventory';
 
-    protected static ?string $navigationGroup = 'Inventory';
+    protected static ?string $navigationGroup = null;
 
-    protected static ?int $navigationSort = 1;
+    protected static ?int $navigationSort = 2;
 
-    protected static ?string $title = 'Ringkasan Inventory';
+    protected static ?string $title = 'Inventory';
 
     protected static ?string $slug = 'inventory';
 
@@ -66,23 +64,22 @@ class InventoryOverview extends Page implements HasForms, HasTable
         return $form
             ->schema([
                 Forms\Components\Select::make('cabang_id')
-                    ->label('Cabang')
+                    ->label('Filter Cabang')
                     ->options(fn (): array => InventoryBranches::options())
                     ->placeholder('Semua Cabang')
-                    ->live(),
+                    ->live()
+                    ->afterStateUpdated(function (?string $state): void {
+                        $this->dispatch('inventory-branch-filter-changed', cabangId: $state);
+                    }),
             ])
             ->statePath('data')
             ->columns(1);
     }
 
-    public function updatedData(): void
+    #[On('inventory-updated')]
+    public function refreshSummary(): void
     {
-        $this->resetPage();
-    }
-
-    protected function resolveTableRecord(?string $key): ?Model
-    {
-        return GroupedStockRecordResolver::resolve($this, $key);
+        // Livewire otomatis me-render ulang ringkasan dari query terbaru.
     }
 
     public function getSummaryData(): array
@@ -91,78 +88,14 @@ class InventoryOverview extends Page implements HasForms, HasTable
     }
 
     /**
-     * @return Collection<int, InventoryTransaction>
+     * @return Collection<int, InventoryStock>
      */
-    public function getRecentTransactions(): Collection
+    public function getAttentionItems(): Collection
     {
-        $branchIds = InventoryBranches::expandCabangIds($this->data['cabang_id'] ?? null);
-
-        return InventoryTransaction::query()
-            ->with(['item', 'cabang'])
-            ->when(
-                $branchIds !== null,
-                fn (Builder $query): Builder => $query->whereIn('cabang_id', $branchIds),
-            )
-            ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->limit(8)
+        return app(InventoryService::class)
+            ->attentionQuery($this->data['cabang_id'] ?? null)
+            ->limit(6)
             ->get();
-    }
-
-    public function table(Table $table): Table
-    {
-        return $table
-            ->query(fn (): Builder => app(InventoryService::class)->attentionQuery($this->data['cabang_id'] ?? null))
-            ->columns([
-                Tables\Columns\TextColumn::make('item.nama_barang')
-                    ->label('Barang')
-                    ->weight('semibold'),
-
-                Tables\Columns\TextColumn::make('inventory_branch_label')
-                    ->label('Cabang')
-                    ->placeholder('-'),
-
-                Tables\Columns\TextColumn::make('jumlah')
-                    ->label('Stok')
-                    ->formatStateUsing(fn (int $state): string => number_format($state, 0, ',', '.'))
-                    ->alignCenter()
-                    ->weight('semibold'),
-
-                Tables\Columns\TextColumn::make('min_stok')
-                    ->label('Batas Minimum')
-                    ->formatStateUsing(fn (int $state): string => number_format($state, 0, ',', '.'))
-                    ->alignCenter(),
-
-                Tables\Columns\TextColumn::make('status')
-                    ->label('Status')
-                    ->badge()
-                    ->formatStateUsing(fn (?string $state): string => InventoryStock::STATUS_LABELS[$state] ?? (string) $state)
-                    ->color(fn (?string $state): string => InventoryStock::STATUS_COLORS[$state] ?? 'gray')
-                    ->tooltip(fn (InventoryStock $record): ?string => match ($record->status) {
-                        InventoryStock::STATUS_HABIS => 'Barang terdaftar pada cabang ini dengan stok 0. Barang yang belum terdaftar tidak termasuk.',
-                        InventoryStock::STATUS_MENIPIS => 'Stok masih di atas 0 tetapi sudah mencapai atau melewati batas minimum cabang.',
-                        default => null,
-                    }),
-
-                Tables\Columns\TextColumn::make('last_transaction_at')
-                    ->label('Terakhir Transaksi')
-                    ->dateTime('d M Y H:i')
-                    ->placeholder('Belum ada transaksi'),
-            ])
-            ->actions([
-                Tables\Actions\Action::make('catat_transaksi')
-                    ->label('Catat Transaksi')
-                    ->icon('heroicon-m-plus')
-                    ->url(fn (InventoryStock $record): string => InventoryTransactionResource::getUrl('create', [
-                        'item' => $record->inventory_item_id,
-                        'cabang' => $record->cabang_id,
-                    ])),
-            ])
-            ->paginated([5, 10, 25])
-            ->defaultPaginationPageOption(5)
-            ->emptyStateHeading('Semua stok dalam kondisi aman')
-            ->emptyStateDescription('Tidak ada barang dengan stok menipis atau habis pada filter yang dipilih.')
-            ->emptyStateIcon('heroicon-o-check-badge');
     }
 
     protected function getHeaderActions(): array
@@ -171,13 +104,55 @@ class InventoryOverview extends Page implements HasForms, HasTable
             Actions\Action::make('tambah_barang')
                 ->label('Tambah Barang')
                 ->icon('heroicon-o-plus')
-                ->url(fn (): string => InventoryItemResource::getUrl('create')),
+                ->visible(fn (): bool => InventoryAccess::allowed(Auth::user()))
+                ->modalHeading('Tambah Barang Baru')
+                ->modalSubmitActionLabel('Simpan Barang')
+                ->modalWidth('2xl')
+                ->form(fn (): array => InventoryItemResource::itemFormSchema(includeInitialStock: true))
+                ->action(function (array $data, Actions\Action $action, Form $form): void {
+                    try {
+                        app(InventoryService::class)->createItem($data);
+                    } catch (ValidationException $exception) {
+                        InventoryTransactionResource::throwModalValidationException($exception, $form->getStatePath(), $action);
+                    }
+
+                    Notification::make()
+                        ->title('Barang berhasil ditambahkan')
+                        ->success()
+                        ->send();
+
+                    $this->dispatch('inventory-updated');
+                }),
 
             Actions\Action::make('catat_transaksi')
                 ->label('Catat Transaksi')
                 ->icon('heroicon-o-arrows-right-left')
                 ->color('gray')
-                ->url(fn (): string => InventoryTransactionResource::getUrl('create')),
+                ->visible(fn (): bool => InventoryAccess::allowed(Auth::user()))
+                ->modalHeading('Catat Transaksi Stok')
+                ->modalSubmitActionLabel('Simpan Transaksi')
+                ->modalWidth('2xl')
+                ->form(fn (): array => InventoryTransactionResource::transactionFormSchema())
+                ->fillForm(fn (): array => [
+                    'jenis_transaksi' => InventoryTransaction::TYPE_IN,
+                    'tanggal_transaksi' => now()->toDateString(),
+                    'cabang_id' => InventoryBranches::filterCanonicalId($this->data['cabang_id'] ?? null),
+                    'idempotency_key' => Str::uuid()->toString(),
+                ])
+                ->action(function (array $data, Actions\Action $action, Form $form): void {
+                    try {
+                        app(InventoryService::class)->record($data);
+                    } catch (ValidationException $exception) {
+                        InventoryTransactionResource::throwModalValidationException($exception, $form->getStatePath(), $action);
+                    }
+
+                    Notification::make()
+                        ->title('Transaksi stok berhasil dicatat')
+                        ->success()
+                        ->send();
+
+                    $this->dispatch('inventory-updated');
+                }),
         ];
     }
 }

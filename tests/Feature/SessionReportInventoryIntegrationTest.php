@@ -2,7 +2,8 @@
 
 namespace Tests\Feature;
 
-use App\Filament\Resources\InventoryTransactionResource\Pages\ListInventoryTransactions;
+use App\Filament\Pages\InventoryOverview;
+use App\Livewire\InventoryTransactionsTable;
 use App\Models\Cabang;
 use App\Models\InventoryItem;
 use App\Models\InventoryStock;
@@ -440,7 +441,7 @@ class SessionReportInventoryIntegrationTest extends TestCase
 
         $this->actingAs($this->admin);
 
-        Livewire::test(ListInventoryTransactions::class)
+        Livewire::test(InventoryTransactionsTable::class)
             ->assertCanSeeTableRecords([$expressTx, $janusTx])
             ->assertSee('SR-UI-EXP-007')
             ->assertSee('SR-UI-JNS-008')
@@ -454,6 +455,13 @@ class SessionReportInventoryIntegrationTest extends TestCase
             ->assertSee('Referensi Rekap Sesi')
             ->assertSee('SR-UI-EXP-007')
             ->assertSee('Penggunaan kertas foto otomatis dari rekap sesi');
+
+        // Transaksi otomatis tidak dapat diedit/dihapus langsung; arahkan ke rekap atau penyesuaian audit
+        Livewire::test(InventoryTransactionsTable::class)
+            ->assertTableActionHidden('edit', $expressTx)
+            ->assertTableActionHidden('delete', $expressTx)
+            ->assertTableActionVisible('koreksi_rekap', $expressTx)
+            ->assertTableActionVisible('buat_penyesuaian', $expressTx);
     }
 
     public function test_pre_existing_approved_reports_backfill_via_ui_button_and_artisan_command_without_duplication(): void
@@ -522,12 +530,16 @@ class SessionReportInventoryIntegrationTest extends TestCase
         $this->assertSame(200, $this->branchStock($this->golio));
         $this->assertSame(0, InventoryTransaction::query()->count());
 
-        // 2. Klik tombol "Sinkronkan Rekap Sesi" pada halaman Riwayat Stok
+        // 2. Klik tombol "Sinkronkan Rekap Sesi" pada halaman Inventory (bagian Riwayat Transaksi Stok)
         $this->actingAs($this->superAdmin);
 
-        Livewire::test(ListInventoryTransactions::class)
-            ->assertActionVisible('sync_session_reports')
-            ->callAction('sync_session_reports');
+        Livewire::test(InventoryTransactionsTable::class)
+            ->assertTableActionVisible('sync_session_reports')
+            ->callTableAction('sync_session_reports');
+
+        $this->get(InventoryOverview::getUrl())
+            ->assertOk()
+            ->assertSee('Sinkronkan Rekap Sesi');
 
         $this->assertSame(470, $this->branchStock($this->expressCanonical));
         $this->assertSame(255, $this->branchStock($this->janus));

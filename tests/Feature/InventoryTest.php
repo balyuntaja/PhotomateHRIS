@@ -7,12 +7,12 @@ use App\Filament\Pages\InventoryStockPage;
 use App\Filament\Resources\InventoryItemResource;
 use App\Filament\Resources\InventoryItemResource\Pages\CreateInventoryItem;
 use App\Filament\Resources\InventoryItemResource\Pages\EditInventoryItem;
-use App\Filament\Resources\InventoryItemResource\Pages\ListInventoryItems;
 use App\Filament\Resources\InventoryItemResource\Pages\ViewInventoryItem;
 use App\Filament\Resources\InventoryItemResource\RelationManagers\StocksRelationManager;
 use App\Filament\Resources\InventoryTransactionResource;
 use App\Filament\Resources\InventoryTransactionResource\Pages\CreateInventoryTransaction;
-use App\Filament\Resources\InventoryTransactionResource\Pages\ListInventoryTransactions;
+use App\Livewire\InventoryStockTable;
+use App\Livewire\InventoryTransactionsTable;
 use App\Models\Cabang;
 use App\Models\InventoryItem;
 use App\Models\InventoryStock;
@@ -20,9 +20,12 @@ use App\Models\InventoryTransaction;
 use App\Models\Karyawan;
 use App\Models\Perusahaan;
 use App\Models\Role;
+use App\Models\SessionReport;
 use App\Services\InventoryService;
+use App\Services\SessionWorkflowService;
 use App\Utils\InventoryAccess;
 use App\Utils\InventoryBranches;
+use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
@@ -143,8 +146,10 @@ class InventoryTest extends TestCase
         $this->assertSame(1, $item->fresh()->stocks()->count());
         $this->assertFalse($item->fresh()->stocks()->where('cabang_id', $this->branchB->cabang_id)->exists());
 
-        Livewire::test(ListInventoryItems::class)
-            ->callTableAction('nonaktifkan', $item->fresh())
+        $stock = $item->stocks()->where('cabang_id', $this->branchA->cabang_id)->firstOrFail();
+
+        Livewire::test(InventoryStockTable::class)
+            ->callTableAction('nonaktifkan', $stock)
             ->assertHasNoTableActionErrors();
 
         $this->assertFalse($item->fresh()->is_active);
@@ -278,7 +283,7 @@ class InventoryTest extends TestCase
         $item = $this->makeItem();
         $transaction = $this->record(InventoryTransaction::TYPE_IN, 5, $item, $this->branchA, null, 'Stok awal');
 
-        Livewire::test(ListInventoryTransactions::class)
+        Livewire::test(InventoryTransactionsTable::class)
             ->mountTableAction('view', $transaction)
             ->assertSee('Detail Transaksi');
     }
@@ -354,8 +359,10 @@ class InventoryTest extends TestCase
     {
         $item = $this->makeItem('KRT-2R', 'Kertas Foto 2R', 5, 'pcs', $this->branchA, 184);
 
-        Livewire::test(ListInventoryItems::class)
-            ->callTableAction('daftarkan_cabang', $item, [
+        $stock = $item->stocks()->where('cabang_id', $this->branchA->cabang_id)->firstOrFail();
+
+        Livewire::test(InventoryStockTable::class)
+            ->callTableAction('daftarkan_cabang', $stock, [
                 'cabang_id' => $this->expressBranch->cabang_id,
                 'stok_awal' => 12,
                 'min_stok' => 3,
@@ -616,7 +623,7 @@ class InventoryTest extends TestCase
             InventoryBranches::expandCabangIds($this->expressBranch->cabang_id),
         );
 
-        Livewire::test(ListInventoryTransactions::class)
+        Livewire::test(InventoryTransactionsTable::class)
             ->filterTable('cabang_id', $this->expressBranch->cabang_id)
             ->assertCanSeeTableRecords([$legacy]);
     }
@@ -640,30 +647,18 @@ class InventoryTest extends TestCase
 
         $this->get('/admin/inventory')
             ->assertOk()
+            ->assertSee('Express')
             ->assertDontSee('Express Sewa')
             ->assertDontSee('Express Self Run');
 
         $this->get('/admin/inventory-persediaan')
-            ->assertOk()
-            ->assertSee('Express')
-            ->assertDontSee('Express Sewa')
-            ->assertDontSee('Express Self Run');
-
-        $this->get('/admin/inventory-persediaan?tab=cabang')
-            ->assertOk()
-            ->assertSee('Express')
-            ->assertDontSee('Express Sewa')
-            ->assertDontSee('Express Self Run');
+            ->assertRedirect(InventoryOverview::getUrl());
 
         $this->get('/admin/inventory-barang')
-            ->assertOk()
-            ->assertSee('Express')
-            ->assertDontSee('Express Sewa')
-            ->assertDontSee('Express Self Run');
+            ->assertRedirect(InventoryOverview::getUrl());
 
         $this->get('/admin/inventory-riwayat')
-            ->assertOk()
-            ->assertDontSee('Express Sewa');
+            ->assertRedirect(InventoryOverview::getUrl());
 
         $this->get('/admin/inventory-riwayat/create')
             ->assertOk()
@@ -756,72 +751,86 @@ class InventoryTest extends TestCase
         $item = $this->makeItem();
         $this->record(InventoryTransaction::TYPE_IN, 4, $item, $this->branchA, null, 'Stok awal');
 
-        $this->get('/admin/inventory')->assertOk();
-        $this->get('/admin/inventory-barang')->assertOk();
+        $this->get('/admin/inventory')
+            ->assertOk()
+            ->assertSee('Ringkasan Inventory')
+            ->assertSee('Daftar Persediaan')
+            ->assertSee('Riwayat Transaksi Stok');
+        $this->get('/admin/inventory-barang')->assertRedirect(InventoryOverview::getUrl());
         $this->get('/admin/inventory-barang/'.$item->id)->assertOk();
         $this->get('/admin/inventory-barang/'.$item->id.'/edit')->assertOk();
-        $this->get('/admin/inventory-persediaan')->assertOk();
-        $this->get('/admin/inventory-persediaan?tab=cabang')->assertOk();
-        $this->get('/admin/inventory-riwayat')->assertOk();
+        $this->get('/admin/inventory-persediaan')->assertRedirect(InventoryOverview::getUrl());
+        $this->get('/admin/inventory-riwayat')->assertRedirect(InventoryOverview::getUrl());
         $this->get('/admin/inventory-riwayat/create')->assertOk();
     }
 
-    public function test_inventory_navigation_exposes_three_menus(): void
+    public function test_inventory_navigation_exposes_only_single_inventory_menu(): void
     {
         $this->assertTrue(InventoryOverview::shouldRegisterNavigation());
-        $this->assertTrue(InventoryStockPage::shouldRegisterNavigation());
-        $this->assertTrue(InventoryTransactionResource::shouldRegisterNavigation());
+        $this->assertFalse(InventoryStockPage::shouldRegisterNavigation());
+        $this->assertFalse(InventoryTransactionResource::shouldRegisterNavigation());
         $this->assertFalse(InventoryItemResource::shouldRegisterNavigation());
 
-        $this->get('/admin/inventory')
-            ->assertOk()
-            ->assertSee('Ringkasan')
-            ->assertSee('Persediaan')
-            ->assertSee('Riwayat Stok');
+        $navigationGroups = Filament::getPanel('admin')->getNavigation();
+        $inventoryItems = collect($navigationGroups)
+            ->flatMap(fn ($group) => $group->getItems())
+            ->filter(fn ($item): bool => str_contains((string) $item->getUrl(), '/admin/inventory'))
+            ->values();
+
+        $this->assertCount(1, $inventoryItems);
+        $this->assertSame('Inventory', $inventoryItems->first()->getLabel());
+        $this->assertFalse(
+            collect($navigationGroups)->contains(fn ($group): bool => $group->getLabel() === 'Inventory'),
+        );
     }
 
-    public function test_persediaan_page_switches_between_item_and_branch_stock_tabs(): void
+    public function test_unified_stock_table_supports_item_management_and_minimum_stock(): void
     {
         $item = $this->makeItem('KRT-2R', 'Kertas Foto 2R', 5, 'rim', $this->branchA, 7);
         $stock = $item->stocks()->where('cabang_id', $this->branchA->cabang_id)->firstOrFail();
 
-        Livewire::test(InventoryStockPage::class)
-            ->assertSet('activeTab', 'barang')
-            ->assertSee('Daftar Barang')
+        Livewire::test(InventoryStockTable::class)
+            ->assertSee('Stok Saat Ini')
+            ->assertSee('Satuan')
             ->assertSee($item->nama_barang)
-            ->assertDontSee('Stok Tersedia')
             ->assertSee('Tambah Barang')
-            ->assertDontSee('Catat Transaksi')
-            ->assertTableActionHasUrl('view', InventoryItemResource::getUrl('view', ['record' => $item]), $item)
-            ->assertTableActionHasUrl('edit', InventoryItemResource::getUrl('edit', ['record' => $item]), $item)
-            ->call('setActiveTab', 'cabang')
-            ->assertSet('activeTab', 'cabang')
-            ->assertSee('Stok Tersedia')
-            ->assertSee($item->nama_barang)
             ->assertSee('Catat Transaksi')
-            ->assertDontSee('Tambah Barang')
             ->callTableAction('atur_minimum', $stock, ['min_stok' => 9])
+            ->assertHasNoTableActionErrors()
+            ->callTableAction('ubah_barang', $stock, [
+                'nama_barang' => 'Kertas Foto 2R Glossy',
+                'kategori' => 'Kertas Foto',
+                'satuan' => 'pack',
+                'min_stok_default' => 6,
+                'is_active' => true,
+            ])
             ->assertHasNoTableActionErrors();
 
         $this->assertSame(9, (int) $stock->fresh()->min_stok);
+        $this->assertSame('Kertas Foto 2R Glossy', $item->fresh()->nama_barang);
+        $this->assertSame('pack', $item->fresh()->satuan);
     }
 
-    public function test_persediaan_tables_search_by_item_name(): void
+    public function test_unified_stock_table_searches_and_filters_by_branch_and_status(): void
     {
         $paper = $this->makeItem('KRT-2R', 'Kertas Foto 2R', 5, 'rim', $this->branchA, 7);
-        $ink = $this->makeItem('TINTA-01', 'Tinta Printer', 5, 'botol', $this->branchA, 7);
+        $ink = $this->makeItem('TINTA-01', 'Tinta Printer', 5, 'botol', $this->branchB, 2);
 
         $paperStock = $paper->stocks()->where('cabang_id', $this->branchA->cabang_id)->firstOrFail();
-        $inkStock = $ink->stocks()->where('cabang_id', $this->branchA->cabang_id)->firstOrFail();
+        $inkStock = $ink->stocks()->where('cabang_id', $this->branchB->cabang_id)->firstOrFail();
 
-        Livewire::test(InventoryStockPage::class)
-            ->searchTable('Kertas Foto')
-            ->assertCanSeeTableRecords([$paper])
-            ->assertCanNotSeeTableRecords([$ink])
-            ->call('setActiveTab', 'cabang')
+        Livewire::test(InventoryStockTable::class)
             ->searchTable('Kertas Foto')
             ->assertCanSeeTableRecords([$paperStock])
-            ->assertCanNotSeeTableRecords([$inkStock]);
+            ->assertCanNotSeeTableRecords([$inkStock])
+            ->searchTable('')
+            ->filterTable('cabang_id', $this->branchB->cabang_id)
+            ->assertCanSeeTableRecords([$inkStock])
+            ->assertCanNotSeeTableRecords([$paperStock])
+            ->resetTableFilters()
+            ->filterTable('status', InventoryStock::STATUS_MENIPIS)
+            ->assertCanSeeTableRecords([$inkStock])
+            ->assertCanNotSeeTableRecords([$paperStock]);
     }
 
     public function test_sku_is_not_exposed_in_inventory_pages(): void
@@ -829,12 +838,7 @@ class InventoryTest extends TestCase
         $item = $this->makeItem();
         $this->record(InventoryTransaction::TYPE_IN, 3, $item, $this->branchA, null, 'Stok awal');
 
-        $this->get('/admin/inventory-persediaan')
-            ->assertOk()
-            ->assertDontSee('SKU')
-            ->assertDontSee($item->kode_barang);
-
-        $this->get('/admin/inventory-persediaan?tab=cabang')
+        $this->get('/admin/inventory')
             ->assertOk()
             ->assertDontSee('SKU')
             ->assertDontSee($item->kode_barang);
@@ -843,26 +847,36 @@ class InventoryTest extends TestCase
             ->assertOk()
             ->assertDontSee('SKU')
             ->assertDontSee($item->kode_barang);
-
-        $this->get('/admin/inventory-riwayat')
-            ->assertOk()
-            ->assertDontSee('SKU')
-            ->assertDontSee($item->kode_barang);
     }
 
-    public function test_overview_shows_recent_stock_activity_and_respects_branch_filter(): void
+    public function test_overview_and_tables_respect_branch_filter_on_unified_page(): void
     {
-        $itemA = $this->makeItem('ACT-A', 'Aktivitas Golio', 1, 'pcs', $this->branchA, 3);
-        $itemB = $this->makeItem('ACT-B', 'Aktivitas Janus', 1, 'pcs', $this->branchB, 3);
+        $itemA = $this->makeItem('ACT-A', 'Aktivitas Golio', 10, 'pcs', $this->branchA, 3);
+        $itemB = $this->makeItem('ACT-B', 'Aktivitas Janus', 10, 'pcs', $this->branchB, 3);
 
         Livewire::test(InventoryOverview::class)
-            ->assertSee('Aktivitas Transaksi Terbaru')
+            ->assertSee('Ringkasan Inventory')
+            ->assertSee('Daftar Persediaan')
+            ->assertSee('Riwayat Transaksi Stok')
             ->assertSee($itemA->nama_barang)
             ->assertSee($itemB->nama_barang)
-            ->assertSee('Barang Masuk')
-            ->fillForm(['cabang_id' => $this->branchA->cabang_id])
+            ->set('data.cabang_id', $this->branchA->cabang_id)
+            ->assertDispatched('inventory-branch-filter-changed', cabangId: $this->branchA->cabang_id)
             ->assertSee($itemA->nama_barang)
             ->assertDontSee($itemB->nama_barang);
+
+        Livewire::test(InventoryStockTable::class)
+            ->dispatch('inventory-branch-filter-changed', cabangId: $this->branchA->cabang_id)
+            ->assertSee($itemA->nama_barang)
+            ->assertDontSee($itemB->nama_barang);
+
+        $txA = InventoryTransaction::query()->where('inventory_item_id', $itemA->id)->sole();
+        $txB = InventoryTransaction::query()->where('inventory_item_id', $itemB->id)->sole();
+
+        Livewire::test(InventoryTransactionsTable::class)
+            ->dispatch('inventory-branch-filter-changed', cabangId: $this->branchA->cabang_id)
+            ->assertCanSeeTableRecords([$txA])
+            ->assertCanNotSeeTableRecords([$txB]);
     }
 
     public function test_registered_branch_count_includes_zero_stock_branches(): void
@@ -878,10 +892,354 @@ class InventoryTest extends TestCase
         );
     }
 
-    public function test_old_stock_page_url_redirects_to_persediaan_branch_tab(): void
+    public function test_old_inventory_urls_redirect_to_unified_inventory_page(): void
     {
         $this->get('/admin/inventory-stok')
-            ->assertRedirect(InventoryStockPage::getUrl(['tab' => 'cabang']));
+            ->assertRedirect(InventoryOverview::getUrl());
+
+        $this->get('/admin/inventory-persediaan')
+            ->assertRedirect(InventoryOverview::getUrl());
+
+        $this->get('/admin/inventory-riwayat')
+            ->assertRedirect(InventoryOverview::getUrl());
+    }
+
+    public function test_editing_manual_transaction_recalculates_stock_and_subsequent_history(): void
+    {
+        $item = $this->makeItem('EDIT-01', 'Kertas Edit', 5, 'lembar', $this->branchA, 100);
+        $txInitial = InventoryTransaction::query()->where('inventory_item_id', $item->id)->sole();
+        $txOut = $this->record(InventoryTransaction::TYPE_OUT, 20, $item, $this->branchA, null, 'Pemakaian event A');
+        $txLaterOut = $this->record(InventoryTransaction::TYPE_OUT, 15, $item, $this->branchA, null, 'Pemakaian event B');
+
+        $this->assertSame(65, $this->stockOf($item, $this->branchA));
+        $this->assertSame(100, $txOut->stok_sebelum);
+        $this->assertSame(80, $txOut->stok_sesudah);
+        $this->assertSame(80, $txLaterOut->stok_sebelum);
+        $this->assertSame(65, $txLaterOut->stok_sesudah);
+
+        // Edit jumlah keluar 20 -> 10 via Livewire table action (mengikuti contoh pada spesifikasi)
+        Livewire::test(InventoryTransactionsTable::class)
+            ->callTableAction('edit', $txOut, [
+                'jenis_transaksi' => InventoryTransaction::TYPE_OUT,
+                'tanggal_transaksi' => '2026-12-10',
+                'inventory_item_id' => $item->id,
+                'cabang_id' => $this->branchA->cabang_id,
+                'jumlah' => 10,
+                'alasan' => 'Koreksi jumlah terpakai',
+            ])
+            ->assertHasNoTableActionErrors()
+            ->assertDispatched('inventory-updated');
+
+        $txInitial->refresh();
+        $txOut->refresh();
+        $txLaterOut->refresh();
+
+        $this->assertSame(0, $txInitial->stok_sebelum);
+        $this->assertSame(100, $txInitial->stok_sesudah);
+
+        $this->assertSame(10, $txOut->jumlah);
+        $this->assertSame(100, $txOut->stok_sebelum);
+        $this->assertSame(90, $txOut->stok_sesudah);
+        $this->assertSame('2026-12-10', $txOut->tanggal_transaksi->toDateString());
+        $this->assertSame('Koreksi jumlah terpakai', $txOut->alasan);
+
+        $this->assertSame(90, $txLaterOut->stok_sebelum);
+        $this->assertSame(75, $txLaterOut->stok_sesudah);
+        $this->assertSame(75, $this->stockOf($item, $this->branchA));
+    }
+
+    public function test_editing_manual_transaction_supports_changing_type_item_and_branch_atomically(): void
+    {
+        $itemA = $this->makeItem('MV-A', 'Barang A', 2, 'pcs', $this->branchA, 50);
+        $itemB = $this->makeItem('MV-B', 'Barang B', 2, 'pcs', $this->branchB, 10);
+
+        $txMove = $this->record(InventoryTransaction::TYPE_OUT, 20, $itemA, $this->branchA, null, 'Salah pilih barang & cabang');
+        $txFollowA = $this->record(InventoryTransaction::TYPE_IN, 5, $itemA, $this->branchA, null, 'Tambah A');
+
+        $this->assertSame(35, $this->stockOf($itemA, $this->branchA));
+        $this->assertSame(10, $this->stockOf($itemB, $this->branchB));
+
+        $updated = $this->service->updateTransaction($txMove, [
+            'jenis_transaksi' => InventoryTransaction::TYPE_IN,
+            'tanggal_transaksi' => now()->toDateString(),
+            'inventory_item_id' => $itemB->id,
+            'cabang_id' => $this->branchB->cabang_id,
+            'jumlah' => 25,
+            'alasan' => 'Dipindah ke Barang B cabang Janus',
+        ]);
+
+        // Bucket lama (Barang A, Golio) terhitung ulang: 50 + 5 = 55
+        $txFollowA->refresh();
+        $this->assertSame(50, $txFollowA->stok_sebelum);
+        $this->assertSame(55, $txFollowA->stok_sesudah);
+        $this->assertSame(55, $this->stockOf($itemA, $this->branchA));
+
+        // Bucket baru (Barang B, Janus) terhitung ulang: 10 + 25 = 35
+        $this->assertSame($itemB->id, $updated->inventory_item_id);
+        $this->assertSame($this->branchB->cabang_id, $updated->cabang_id);
+        $this->assertSame(InventoryTransaction::TYPE_IN, $updated->jenis_transaksi);
+        $this->assertSame(10, $updated->stok_sebelum);
+        $this->assertSame(35, $updated->stok_sesudah);
+        $this->assertSame(35, $this->stockOf($itemB, $this->branchB));
+    }
+
+    public function test_editing_or_deleting_transaction_rolls_back_atomically_if_manual_stock_becomes_negative(): void
+    {
+        $item = $this->makeItem('NEG-01', 'Kertas Anti Negatif', 5, 'pcs', $this->branchA, 40);
+        $txIn = InventoryTransaction::query()->where('inventory_item_id', $item->id)->sole();
+        $txOut = $this->record(InventoryTransaction::TYPE_OUT, 30, $item, $this->branchA, null, 'Keluar 30');
+
+        // Edit keluar 30 -> 50 harus ditolak karena stok sebelum hanya 40
+        try {
+            $this->service->updateTransaction($txOut, [
+                'jenis_transaksi' => InventoryTransaction::TYPE_OUT,
+                'tanggal_transaksi' => now()->toDateString(),
+                'inventory_item_id' => $item->id,
+                'cabang_id' => $this->branchA->cabang_id,
+                'jumlah' => 50,
+                'alasan' => 'Melebihi stok',
+            ]);
+            $this->fail('Edit keluar melebihi stok seharusnya ditolak.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('jumlah', $exception->errors());
+        }
+
+        // Hapus stok masuk 40 ketika sudah ada keluar 30 harus ditolak dan rollback
+        try {
+            $this->service->deleteTransaction($txIn);
+            $this->fail('Penghapusan transaksi masuk yang membuat transaksi keluar berikutnya negatif seharusnya ditolak.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('jumlah', $exception->errors());
+        }
+
+        $this->assertSame(10, $this->stockOf($item, $this->branchA));
+        $this->assertSame(30, $txOut->fresh()->jumlah);
+        $this->assertSame(40, $txIn->fresh()->jumlah);
+        $this->assertSame(2, InventoryTransaction::query()->where('inventory_item_id', $item->id)->count());
+    }
+
+    public function test_deleting_manual_transaction_recalculates_stock_and_subsequent_transactions(): void
+    {
+        $item = $this->makeItem('DEL-01', 'Kertas Hapus', 5, 'pcs', $this->branchA, 100);
+        $txOut1 = $this->record(InventoryTransaction::TYPE_OUT, 20, $item, $this->branchA, null, 'Keluar salah input');
+        $txOut2 = $this->record(InventoryTransaction::TYPE_OUT, 15, $item, $this->branchA, null, 'Keluar valid');
+
+        $this->assertSame(65, $this->stockOf($item, $this->branchA));
+
+        Livewire::test(InventoryTransactionsTable::class)
+            ->callTableAction('delete', $txOut1)
+            ->assertHasNoTableActionErrors()
+            ->assertDispatched('inventory-updated');
+
+        $this->assertDatabaseMissing('inventory_transactions', ['id' => $txOut1->id]);
+
+        $txOut2->refresh();
+        $this->assertSame(100, $txOut2->stok_sebelum);
+        $this->assertSame(85, $txOut2->stok_sesudah);
+        $this->assertSame(85, $this->stockOf($item, $this->branchA));
+    }
+
+    public function test_automatic_session_report_transactions_are_protected_and_stay_idempotent_after_manual_edits(): void
+    {
+        Role::firstOrCreate(['name' => 'Supervisor', 'guard_name' => 'web'], ['role_id' => 'R08']);
+        $paper = $this->makeItem('KRT-FOTO', 'Kertas Foto', 10, 'lembar', $this->expressBranch, 100);
+
+        $report = SessionReport::create([
+            'report_number' => 'SR-20261211-002',
+            'report_date' => '2026-12-11',
+            'cabang_id' => $this->expressSelfRun->cabang_id,
+            'status' => SessionReport::STATUS_WAITING_APPROVAL,
+            'wedding_total_sessions' => 10,
+            'wedding_total_sheets' => 20,
+            'total_transactions' => 10,
+            'total_sessions' => 20,
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+        ]);
+
+        app(SessionWorkflowService::class)->approve($report, $this->supervisor);
+
+        $autoTx = InventoryTransaction::query()
+            ->where('reference_number', 'SR-20261211-002')
+            ->sole();
+
+        $this->assertTrue($autoTx->isAutomaticSessionReport());
+        $this->assertTrue($autoTx->hasEditableSourceReport());
+        $this->assertFalse($this->admin->can('update', $autoTx));
+        $this->assertFalse($this->admin->can('delete', $autoTx));
+        $this->assertFalse(InventoryTransactionResource::canEdit($autoTx));
+        $this->assertFalse(InventoryTransactionResource::canDelete($autoTx));
+
+        // Upaya update/delete backend pada transaksi otomatis harus ditolak
+        try {
+            $this->service->updateTransaction($autoTx, [
+                'jenis_transaksi' => InventoryTransaction::TYPE_OUT,
+                'tanggal_transaksi' => '2026-12-11',
+                'inventory_item_id' => $paper->id,
+                'cabang_id' => $this->expressBranch->cabang_id,
+                'jumlah' => 10,
+                'alasan' => 'Coba ubah otomatis',
+            ]);
+            $this->fail('Transaksi otomatis rekap sesi tidak boleh diedit langsung.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('jenis_transaksi', $exception->errors());
+        }
+
+        try {
+            $this->service->deleteTransaction($autoTx);
+            $this->fail('Transaksi otomatis rekap sesi tidak boleh dihapus langsung.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('transaksi', $exception->errors());
+        }
+
+        // Mengedit transaksi manual SEBELUM transaksi otomatis harus menghitung ulang stok_sebelum/sesudah transaksi otomatis tanpa memicu duplikasi sync
+        $initialTx = InventoryTransaction::query()
+            ->where('inventory_item_id', $paper->id)
+            ->whereNull('reference_type')
+            ->sole();
+
+        $this->service->updateTransaction($initialTx, [
+            'jenis_transaksi' => InventoryTransaction::TYPE_IN,
+            'tanggal_transaksi' => now()->toDateString(),
+            'inventory_item_id' => $paper->id,
+            'cabang_id' => $this->expressBranch->cabang_id,
+            'jumlah' => 150,
+            'alasan' => 'Koreksi stok awal',
+        ]);
+
+        $autoTx->refresh();
+        $this->assertSame(150, $autoTx->stok_sebelum);
+        $this->assertSame(130, $autoTx->stok_sesudah);
+        $this->assertSame(20, $autoTx->jumlah);
+        $this->assertSame(130, $this->stockOf($paper, $this->expressBranch));
+
+        // Sinkronisasi ulang harus tetap idempoten (0 transaksi baru)
+        $sync = app(\App\Services\SessionReportInventoryService::class)->syncEligibleReports($this->admin);
+        $this->assertSame(0, $sync['created']);
+        $this->assertSame(130, $this->stockOf($paper, $this->expressBranch));
+
+        // Aksi penyesuaian audit untuk transaksi otomatis tetap mencatat histori baru tanpa merusak transaksi asli
+        Livewire::test(InventoryTransactionsTable::class)
+            ->assertTableActionHidden('edit', $autoTx)
+            ->assertTableActionHidden('delete', $autoTx)
+            ->assertTableActionVisible('koreksi_rekap', $autoTx)
+            ->callTableAction('buat_penyesuaian', $autoTx, [
+                'jenis_transaksi' => InventoryTransaction::TYPE_IN,
+                'tanggal_transaksi' => now()->toDateString(),
+                'inventory_item_id' => $paper->id,
+                'cabang_id' => $this->expressBranch->cabang_id,
+                'jumlah' => 5,
+                'alasan' => 'Penyesuaian audit kertas sisa SR-20261211-002',
+                'idempotency_key' => (string) Str::uuid(),
+            ])
+            ->assertHasNoTableActionErrors();
+
+        $this->assertSame(135, $this->stockOf($paper, $this->expressBranch));
+        $this->assertSame(20, $autoTx->fresh()->jumlah);
+    }
+
+    public function test_transactions_table_supports_date_item_branch_and_type_filters(): void
+    {
+        $itemA = $this->makeItem('FLT-A', 'Kertas Filter A', 2, 'pcs', $this->branchA, 20);
+        $itemB = $this->makeItem('FLT-B', 'Tinta Filter B', 2, 'botol', $this->branchB, 10);
+
+        $txA = $this->service->record([
+            'jenis_transaksi' => InventoryTransaction::TYPE_OUT,
+            'tanggal_transaksi' => '2026-12-05',
+            'inventory_item_id' => $itemA->id,
+            'cabang_id' => $this->branchA->cabang_id,
+            'jumlah' => 4,
+            'alasan' => 'Filter test A',
+        ]);
+
+        $txB = $this->service->record([
+            'jenis_transaksi' => InventoryTransaction::TYPE_IN,
+            'tanggal_transaksi' => '2026-12-12',
+            'inventory_item_id' => $itemB->id,
+            'cabang_id' => $this->branchB->cabang_id,
+            'jumlah' => 6,
+            'alasan' => 'Filter test B',
+        ]);
+
+        Livewire::test(InventoryTransactionsTable::class)
+            ->filterTable('rentang_tanggal', ['dari' => '2026-12-01', 'sampai' => '2026-12-06'])
+            ->assertCanSeeTableRecords([$txA])
+            ->assertCanNotSeeTableRecords([$txB])
+            ->resetTableFilters()
+            ->filterTable('inventory_item_id', $itemB->id)
+            ->filterTable('cabang_id', $this->branchB->cabang_id)
+            ->filterTable('jenis_transaksi', InventoryTransaction::TYPE_IN)
+            ->assertCanSeeTableRecords([$txB])
+            ->assertCanNotSeeTableRecords([$txA]);
+    }
+
+    public function test_non_admin_cannot_update_or_delete_transactions_or_mount_unified_tables(): void
+    {
+        $item = $this->makeItem('SEC-01', 'Kertas Proteksi', 2, 'pcs', $this->branchA, 15);
+        $tx = $this->record(InventoryTransaction::TYPE_OUT, 5, $item, $this->branchA, null, 'Keluar normal');
+
+        foreach ([$this->crew, $this->supervisor] as $user) {
+            Auth::logout();
+            $this->flushSession();
+            $this->actingAs($user);
+
+            $this->assertFalse($user->can('update', $tx));
+            $this->assertFalse($user->can('delete', $tx));
+
+            try {
+                $this->service->updateTransaction($tx, [
+                    'jenis_transaksi' => InventoryTransaction::TYPE_OUT,
+                    'tanggal_transaksi' => now()->toDateString(),
+                    'inventory_item_id' => $item->id,
+                    'cabang_id' => $this->branchA->cabang_id,
+                    'jumlah' => 2,
+                ]);
+                $this->fail('Non-admin tidak boleh mengubah transaksi stok.');
+            } catch (HttpException $exception) {
+                $this->assertSame(403, $exception->getStatusCode());
+            }
+
+            try {
+                $this->service->deleteTransaction($tx);
+                $this->fail('Non-admin tidak boleh menghapus transaksi stok.');
+            } catch (HttpException $exception) {
+                $this->assertSame(403, $exception->getStatusCode());
+            }
+        }
+    }
+
+    public function test_overview_header_modals_create_item_and_record_transaction(): void
+    {
+        Livewire::test(InventoryOverview::class)
+            ->callAction('tambah_barang', [
+                'nama_barang' => 'Laminating Glossy',
+                'kategori' => 'Consumable',
+                'satuan' => 'roll',
+                'min_stok_default' => 3,
+                'is_active' => true,
+                'cabang_id' => $this->branchA->cabang_id,
+                'stok_awal' => 12,
+            ])
+            ->assertHasNoActionErrors()
+            ->assertDispatched('inventory-updated');
+
+        $item = InventoryItem::query()->where('nama_barang', 'Laminating Glossy')->firstOrFail();
+        $this->assertSame(12, $this->stockOf($item, $this->branchA));
+
+        Livewire::test(InventoryOverview::class)
+            ->callAction('catat_transaksi', [
+                'jenis_transaksi' => InventoryTransaction::TYPE_OUT,
+                'tanggal_transaksi' => now()->toDateString(),
+                'inventory_item_id' => $item->id,
+                'cabang_id' => $this->branchA->cabang_id,
+                'jumlah' => 4,
+                'alasan' => 'Pemakaian awal',
+                'idempotency_key' => (string) Str::uuid(),
+            ])
+            ->assertHasNoActionErrors()
+            ->assertDispatched('inventory-updated');
+
+        $this->assertSame(8, $this->stockOf($item, $this->branchA));
     }
 
     private function makeUser(

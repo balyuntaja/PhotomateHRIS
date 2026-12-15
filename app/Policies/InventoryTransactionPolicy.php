@@ -28,12 +28,12 @@ class InventoryTransactionPolicy
 
     public function update(Karyawan $user, InventoryTransaction $transaction): bool
     {
-        return false;
+        return InventoryAccess::allowed($user) && ! $transaction->isAutomaticSessionReport();
     }
 
     public function delete(Karyawan $user, InventoryTransaction $transaction): bool
     {
-        return false;
+        return InventoryAccess::allowed($user) && ! $transaction->isAutomaticSessionReport();
     }
 
     public function deleteAny(Karyawan $user): bool

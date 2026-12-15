@@ -78,7 +78,17 @@ class InventoryItemResource extends Resource
 
     public static function form(Form $form): Form
     {
-        return $form->schema([
+        return $form->schema(static::itemFormSchema(includeInitialStock: true, onlyInitialStockOnCreate: true));
+    }
+
+    /**
+     * Skema form master barang agar dapat dipakai ulang oleh Resource maupun modal halaman Inventory.
+     *
+     * @return array<int, Forms\Components\Component>
+     */
+    public static function itemFormSchema(bool $includeInitialStock = false, bool $onlyInitialStockOnCreate = false): array
+    {
+        $schema = [
             Forms\Components\Section::make('Informasi Barang')
                 ->schema([
                     Forms\Components\TextInput::make('nama_barang')
@@ -132,8 +142,10 @@ class InventoryItemResource extends Resource
                         ->helperText('Barang nonaktif tidak dapat dipakai untuk transaksi baru, tetapi riwayat stok tetap tersimpan.'),
                 ])
                 ->columns(2),
+        ];
 
-            Forms\Components\Section::make('Stok Cabang Tujuan')
+        if ($includeInitialStock) {
+            $initialSection = Forms\Components\Section::make('Stok Cabang Tujuan')
                 ->description('Barang baru hanya didaftarkan ke cabang yang dipilih. Cabang lain tidak otomatis memperoleh data stok untuk barang ini.')
                 ->schema([
                     Forms\Components\Select::make('cabang_id')
@@ -161,17 +173,24 @@ class InventoryItemResource extends Resource
                         ]),
                 ])
                 ->columns(2)
-                ->columnSpanFull()
-                ->visibleOn('create'),
+                ->columnSpanFull();
 
-            Forms\Components\Section::make('Pengelolaan Stok')
-                ->schema([
-                    Forms\Components\Placeholder::make('stock_notice')
-                        ->hiddenLabel()
-                        ->content('Stok awal hanya diterapkan pada cabang tujuan saat menambah barang. Perubahan stok berikutnya hanya melalui menu Transaksi Stok agar tercatat pada riwayat.'),
-                ])
-                ->columnSpanFull(),
-        ]);
+            if ($onlyInitialStockOnCreate) {
+                $initialSection->visibleOn('create');
+            }
+
+            $schema[] = $initialSection;
+        }
+
+        $schema[] = Forms\Components\Section::make('Pengelolaan Stok')
+            ->schema([
+                Forms\Components\Placeholder::make('stock_notice')
+                    ->hiddenLabel()
+                    ->content('Stok awal hanya diterapkan pada cabang tujuan saat menambah barang. Perubahan stok berikutnya hanya melalui transaksi stok agar tercatat pada riwayat.'),
+            ])
+            ->columnSpanFull();
+
+        return $schema;
     }
 
     public static function table(Table $table): Table
@@ -509,6 +528,91 @@ class InventoryItemResource extends Resource
                 ->integer()
                 ->minValue(0)
                 ->default($item->min_stok_default)
+                ->required()
+                ->helperText('Batas minimum khusus untuk cabang yang dipilih.')
+                ->validationMessages([
+                    'required' => 'Batas minimum stok wajib diisi.',
+                    'min' => 'Batas minimum stok tidak boleh negatif.',
+                ]),
+        ];
+    }
+
+    /**
+     * Form distribusi cabang yang memilih barang terlebih dahulu (dari header tabel).
+     *
+     * @return array<int, Forms\Components\Component>
+     */
+    public static function registerBranchFromCatalogForm(): array
+    {
+        return [
+            Forms\Components\Select::make('inventory_item_id')
+                ->label('Barang')
+                ->options(function (): array {
+                    $service = app(InventoryService::class);
+
+                    return InventoryItem::query()
+                        ->active()
+                        ->orderBy('nama_barang')
+                        ->get()
+                        ->filter(fn (InventoryItem $item): bool => $service->availableBranchOptions($item) !== [])
+                        ->mapWithKeys(fn (InventoryItem $item): array => [$item->id => $item->nama_barang])
+                        ->all();
+                })
+                ->searchable()
+                ->required()
+                ->live()
+                ->afterStateUpdated(function (Forms\Set $set, $state): void {
+                    $set('cabang_id', null);
+
+                    if (filled($state)) {
+                        $minDefault = (int) (InventoryItem::query()->whereKey($state)->value('min_stok_default') ?? 0);
+                        $set('min_stok', $minDefault);
+                    }
+                })
+                ->validationMessages([
+                    'required' => 'Barang wajib dipilih.',
+                ]),
+
+            Forms\Components\Select::make('cabang_id')
+                ->label('Cabang Tujuan')
+                ->options(function (Forms\Get $get): array {
+                    $itemId = $get('inventory_item_id');
+
+                    if (blank($itemId)) {
+                        return [];
+                    }
+
+                    $item = InventoryItem::query()->find($itemId);
+
+                    return $item ? app(InventoryService::class)->availableBranchOptions($item) : [];
+                })
+                ->required()
+                ->selectablePlaceholder(false)
+                ->disabled(fn (Forms\Get $get): bool => blank($get('inventory_item_id')))
+                ->validationMessages([
+                    'required' => 'Cabang tujuan wajib dipilih.',
+                ]),
+
+            Forms\Components\TextInput::make('stok_awal')
+                ->label('Stok Awal')
+                ->numeric()
+                ->integer()
+                ->minValue(0)
+                ->default(0)
+                ->required()
+                ->helperText('Hanya diterapkan pada cabang yang dipilih. Stok awal dicatat sebagai barang masuk.')
+                ->validationMessages([
+                    'required' => 'Stok awal wajib diisi.',
+                    'integer' => 'Stok awal harus berupa bilangan bulat.',
+                    'min' => 'Stok awal tidak boleh negatif.',
+                ]),
+
+            Forms\Components\TextInput::make('min_stok')
+                ->label('Batas Minimum Stok')
+                ->numeric()
+                ->integer()
+                ->minValue(0)
+                ->default(0)
                 ->required()
                 ->helperText('Batas minimum khusus untuk cabang yang dipilih.')
                 ->validationMessages([

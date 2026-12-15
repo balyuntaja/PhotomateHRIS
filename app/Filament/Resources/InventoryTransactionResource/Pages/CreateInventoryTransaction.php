@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\InventoryTransactionResource\Pages;
 
+use App\Filament\Pages\InventoryOverview;
 use App\Filament\Resources\InventoryTransactionResource;
 use App\Filament\Resources\Pages\CreateRecord;
 use App\Models\InventoryItem;
@@ -48,7 +49,7 @@ class CreateInventoryTransaction extends CreateRecord
             ->label('Simpan Transaksi')
             ->requiresConfirmation()
             ->modalHeading('Konfirmasi Transaksi Stok')
-            ->modalDescription('Pastikan jenis transaksi, barang, cabang, dan jumlah sudah benar. Perubahan stok akan langsung dicatat pada riwayat dan tidak dapat diubah atau dihapus.')
+            ->modalDescription('Pastikan jenis transaksi, barang, cabang, dan jumlah sudah benar sebelum menyimpan transaksi stok.')
             ->modalSubmitActionLabel('Ya, simpan');
     }
 
@@ -69,7 +70,7 @@ class CreateInventoryTransaction extends CreateRecord
 
     protected function getRedirectUrl(): string
     {
-        return static::getResource()::getUrl('index');
+        return InventoryOverview::getUrl();
     }
 
     protected function getCreatedNotificationTitle(): ?string

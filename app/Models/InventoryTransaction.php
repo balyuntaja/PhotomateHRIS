@@ -85,6 +85,20 @@ class InventoryTransaction extends Model
         return $this->belongsTo(SessionReport::class, 'session_report_id');
     }
 
+    public function isAutomaticSessionReport(): bool
+    {
+        return $this->reference_type === self::REFERENCE_SESSION_REPORT
+            || filled($this->session_report_id)
+            || filled($this->reference_number);
+    }
+
+    public function hasEditableSourceReport(): bool
+    {
+        return $this->isAutomaticSessionReport()
+            && $this->session_report_id !== null
+            && $this->sessionReport !== null;
+    }
+
     public function item(): BelongsTo
     {
         return $this->belongsTo(InventoryItem::class, 'inventory_item_id');

@@ -4,7 +4,7 @@ namespace App\Providers\Filament;
 
 use App\Filament\Pages\Auth\Login as CustomLogin;
 use App\Filament\Pages\Dashboard;
-use App\Filament\Pages\InventoryStockPage;
+use App\Filament\Pages\InventoryOverview;
 use App\Filament\Pages\KeuanganInputTransaksi;
 use App\Filament\Pages\RekapPerbulan;
 use App\Filament\Resources\SessionReportResource\Pages\ListSessionReports;
@@ -94,7 +94,6 @@ class AdminPanelProvider extends PanelProvider
                 NavigationGroup::make('Manajemen Absensi')->icon('heroicon-o-clipboard-document-check'),
                 NavigationGroup::make('Manajemen Penggajian')->icon('heroicon-o-banknotes'),
                 NavigationGroup::make('Keuangan')->icon('heroicon-o-wallet'),
-                NavigationGroup::make('Inventory')->icon('heroicon-o-cube'),
                 NavigationGroup::make('Laporan')->icon('heroicon-o-chart-bar'),
                 NavigationGroup::make('Data Master')->icon('heroicon-o-circle-stack'),
                 NavigationGroup::make('CMS')->icon('heroicon-o-globe-alt'),
@@ -116,12 +115,12 @@ class AdminPanelProvider extends PanelProvider
                     KeuanganInputTransaksi::getUrl(panel: $panel->getId())
                 ))->name('keuangan-input-transaksi-v2.redirect');
 
-                // Alamat lama Stok per Cabang diarahkan ke tab terkait pada halaman Persediaan.
+                // Alamat lama Stok per Cabang dan Persediaan diarahkan ke halaman utama Inventory.
                 Route::get('inventory-stok', function () use ($panel) {
-                    abort_unless(InventoryStockPage::canAccess(), 403);
+                    abort_unless(InventoryOverview::canAccess(), 403);
 
                     return redirect()->to(
-                        InventoryStockPage::getUrl(['tab' => 'cabang'], panel: $panel->getId())
+                        InventoryOverview::getUrl(panel: $panel->getId())
                     );
                 })->name('inventory-stok.redirect');
             })

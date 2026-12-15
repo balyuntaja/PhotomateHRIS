@@ -4180,6 +4180,12 @@ input:where([type='file']):focus {
   margin-bottom: calc(1.5rem * var(--tw-space-y-reverse));
 }
 
+.space-y-8 > :not([hidden]) ~ :not([hidden]) {
+  --tw-space-y-reverse: 0;
+  margin-top: calc(2rem * calc(1 - var(--tw-space-y-reverse)));
+  margin-bottom: calc(2rem * var(--tw-space-y-reverse));
+}
+
 .divide-x > :not([hidden]) ~ :not([hidden]) {
   --tw-divide-x-reverse: 0;
   border-right-width: calc(1px * var(--tw-divide-x-reverse));
@@ -9009,6 +9015,10 @@ input:where([type='file']):focus {
     max-width: 15rem;
   }
 
+  .md\:max-w-xs {
+    max-width: 20rem;
+  }
+
   .md\:columns-\[--cols-md\] {
     -moz-columns: var(--cols-md);
          columns: var(--cols-md);
@@ -9188,6 +9198,10 @@ input:where([type='file']):focus {
 
   .lg\:grid-cols-\[--cols-lg\] {
     grid-template-columns: var(--cols-lg);
+  }
+
+  .lg\:grid-cols-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .lg\:flex-row {

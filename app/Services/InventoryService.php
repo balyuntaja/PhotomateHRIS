@@ -188,6 +188,107 @@ class InventoryService
         return $this->buildStockQuery($cabangId);
     }
 
+    public function createItem(array $data): InventoryItem
+    {
+        InventoryAccess::authorize();
+
+        $cabangId = $data['cabang_id'] ?? null;
+        $stokAwal = (int) ($data['stok_awal'] ?? 0);
+
+        $itemData = collect($data)
+            ->only([
+                'kode_barang',
+                'nama_barang',
+                'kategori',
+                'satuan',
+                'min_stok_default',
+                'is_active',
+            ])
+            ->all();
+
+        $validated = Validator::make(
+            $itemData,
+            [
+                'nama_barang' => ['required', 'string', 'max:150'],
+                'kategori' => ['nullable', 'string', 'max:100'],
+                'satuan' => ['required', 'string', Rule::in(array_keys(InventoryItem::SATUAN_OPTIONS))],
+                'min_stok_default' => ['required', 'integer', 'min:0'],
+                'is_active' => ['boolean'],
+            ],
+            [
+                'nama_barang.required' => 'Nama barang wajib diisi.',
+                'nama_barang.max' => 'Nama barang maksimal 150 karakter.',
+                'satuan.required' => 'Satuan wajib dipilih.',
+                'satuan.in' => 'Satuan tidak valid.',
+                'min_stok_default.required' => 'Batas minimum stok wajib diisi.',
+                'min_stok_default.min' => 'Batas minimum stok tidak boleh negatif.',
+            ],
+        )->validate();
+
+        if (filled($itemData['kode_barang'] ?? null)) {
+            $validated['kode_barang'] = (string) $itemData['kode_barang'];
+        }
+
+        $validated['is_active'] = (bool) ($validated['is_active'] ?? true);
+
+        return DB::transaction(function () use ($validated, $cabangId, $stokAwal): InventoryItem {
+            $item = InventoryItem::create($validated);
+
+            $this->registerBranchStock(
+                $item,
+                is_string($cabangId) ? $cabangId : null,
+                $stokAwal,
+                (int) $item->min_stok_default,
+            );
+
+            return $item->refresh();
+        });
+    }
+
+    public function updateItem(InventoryItem $item, array $data): InventoryItem
+    {
+        InventoryAccess::authorize();
+
+        $itemData = collect($data)
+            ->only([
+                'nama_barang',
+                'kategori',
+                'satuan',
+                'min_stok_default',
+                'is_active',
+            ])
+            ->all();
+
+        $validated = Validator::make(
+            $itemData,
+            [
+                'nama_barang' => ['required', 'string', 'max:150'],
+                'kategori' => ['nullable', 'string', 'max:100'],
+                'satuan' => ['required', 'string', Rule::in(array_keys(InventoryItem::SATUAN_OPTIONS))],
+                'min_stok_default' => ['required', 'integer', 'min:0'],
+                'is_active' => ['boolean'],
+            ],
+            [
+                'nama_barang.required' => 'Nama barang wajib diisi.',
+                'nama_barang.max' => 'Nama barang maksimal 150 karakter.',
+                'satuan.required' => 'Satuan wajib dipilih.',
+                'satuan.in' => 'Satuan tidak valid.',
+                'min_stok_default.required' => 'Batas minimum stok wajib diisi.',
+                'min_stok_default.min' => 'Batas minimum stok tidak boleh negatif.',
+            ],
+        )->validate();
+
+        $item->update([
+            'nama_barang' => trim((string) $validated['nama_barang']),
+            'kategori' => filled($validated['kategori'] ?? null) ? trim((string) $validated['kategori']) : null,
+            'satuan' => (string) $validated['satuan'],
+            'min_stok_default' => (int) $validated['min_stok_default'],
+            'is_active' => (bool) ($validated['is_active'] ?? $item->is_active),
+        ]);
+
+        return $item->refresh();
+    }
+
     public function record(array $data): InventoryTransaction
     {
         InventoryAccess::authorize();
@@ -224,6 +325,216 @@ class InventoryService
 
             throw $exception;
         }
+    }
+
+    public function updateTransaction(InventoryTransaction $transaction, array $data): InventoryTransaction
+    {
+        InventoryAccess::authorize();
+
+        $data['cabang_id'] = InventoryBranches::normalizeCabangIdForWrite($data['cabang_id'] ?? null);
+
+        $validated = $this->validateTransaction($data);
+
+        return DB::transaction(function () use ($transaction, $validated): InventoryTransaction {
+            $lockedTx = InventoryTransaction::query()
+                ->lockForUpdate()
+                ->findOrFail($transaction->getKey());
+
+            if ($lockedTx->isAutomaticSessionReport()) {
+                throw ValidationException::withMessages([
+                    'jenis_transaksi' => 'Transaksi stok otomatis dari Rekap Sesi tidak dapat diedit secara langsung. Lakukan koreksi melalui sumber Rekap Sesi atau buat transaksi penyesuaian.',
+                ]);
+            }
+
+            $oldItemId = (int) $lockedTx->inventory_item_id;
+            $oldCanonicalCabangId = InventoryBranches::normalizeCabangIdForWrite((string) $lockedTx->cabang_id)
+                ?? (string) $lockedTx->cabang_id;
+
+            $newItemId = (int) $validated['inventory_item_id'];
+            $newCanonicalCabangId = (string) $validated['cabang_id'];
+            $sameBucket = ($oldItemId === $newItemId) && ($oldCanonicalCabangId === $newCanonicalCabangId);
+
+            // Kunci master barang secara terurut untuk mencegah deadlock.
+            $itemIdsToLock = array_values(array_unique([$oldItemId, $newItemId]));
+            sort($itemIdsToLock);
+
+            $lockedItems = InventoryItem::query()
+                ->whereIn('id', $itemIdsToLock)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            $oldItem = $lockedItems->get($oldItemId);
+            $newItem = $lockedItems->get($newItemId);
+
+            if (! $newItem) {
+                throw ValidationException::withMessages([
+                    'inventory_item_id' => 'Barang tidak ditemukan.',
+                ]);
+            }
+
+            if ($oldItemId !== $newItemId && ! $newItem->is_active) {
+                throw ValidationException::withMessages([
+                    'inventory_item_id' => 'Barang sudah nonaktif dan tidak dapat dipilih.',
+                ]);
+            }
+
+            $this->insertStockIfMissing(
+                $newItemId,
+                $newCanonicalCabangId,
+                (int) $newItem->min_stok_default,
+            );
+
+            $buckets = $sameBucket
+                ? [[$oldItemId, $oldCanonicalCabangId]]
+                : collect([
+                    [$oldItemId, $oldCanonicalCabangId],
+                    [$newItemId, $newCanonicalCabangId],
+                ])
+                    ->sortBy(fn (array $pair): string => sprintf('%010d-%s', $pair[0], $pair[1]))
+                    ->values()
+                    ->all();
+
+            $lockedStocks = [];
+            $lockedTransactions = [];
+
+            foreach ($buckets as [$bucketItemId, $bucketCabangId]) {
+                $bucketKey = $bucketItemId.':'.$bucketCabangId;
+                $lockedStocks[$bucketKey] = $this->lockBranchStocks($bucketItemId, $bucketCabangId);
+                $lockedTransactions[$bucketKey] = $this->lockBucketTransactions($bucketItemId, $bucketCabangId);
+            }
+
+            $oldKey = $oldItemId.':'.$oldCanonicalCabangId;
+            $newKey = $newItemId.':'.$newCanonicalCabangId;
+
+            $oldTxsBefore = $lockedTransactions[$oldKey];
+            $oldStockBeforeSum = (int) $lockedStocks[$oldKey]->sum(fn (InventoryStock $stock): int => (int) $stock->jumlah);
+            $oldBaseStock = $oldTxsBefore->isEmpty()
+                ? $oldStockBeforeSum
+                : (int) $oldTxsBefore->first()->stok_sebelum;
+
+            $newBaseStock = $oldBaseStock;
+            if (! $sameBucket) {
+                $newTxsBefore = $lockedTransactions[$newKey];
+                $newStockBeforeSum = (int) $lockedStocks[$newKey]->sum(fn (InventoryStock $stock): int => (int) $stock->jumlah);
+                $newBaseStock = $newTxsBefore->isEmpty()
+                    ? $newStockBeforeSum
+                    : (int) $newTxsBefore->first()->stok_sebelum;
+            }
+
+            $newType = (string) $validated['jenis_transaksi'];
+            $lockedTx->inventory_item_id = $newItemId;
+            $lockedTx->cabang_id = $newCanonicalCabangId;
+            $lockedTx->tanggal_transaksi = $validated['tanggal_transaksi'];
+            $lockedTx->jenis_transaksi = $newType;
+            $lockedTx->alasan = filled($validated['alasan'] ?? null)
+                ? trim((string) $validated['alasan'])
+                : null;
+
+            if (in_array($newType, [InventoryTransaction::TYPE_IN, InventoryTransaction::TYPE_OUT], true)) {
+                $lockedTx->jumlah = (int) $validated['jumlah'];
+            }
+
+            $adjustmentOverrides = $newType === InventoryTransaction::TYPE_ADJUSTMENT
+                ? [(int) $lockedTx->id => (int) $validated['stok_aktual']]
+                : [];
+
+            if ($sameBucket) {
+                $reordered = $oldTxsBefore
+                    ->map(fn (InventoryTransaction $itemTx): InventoryTransaction => $itemTx->id === $lockedTx->id ? $lockedTx : $itemTx)
+                    ->values();
+
+                $this->recalculateBucket(
+                    item: $newItem,
+                    canonicalCabangId: $newCanonicalCabangId,
+                    transactions: $reordered,
+                    baseStock: $oldBaseStock,
+                    stocks: $lockedStocks[$oldKey],
+                    adjustmentTargetOverrides: $adjustmentOverrides,
+                    editedAdjustmentId: $newType === InventoryTransaction::TYPE_ADJUSTMENT ? (int) $lockedTx->id : null,
+                );
+            } else {
+                $oldRemaining = $oldTxsBefore
+                    ->reject(fn (InventoryTransaction $itemTx): bool => $itemTx->id === $lockedTx->id)
+                    ->values();
+
+                $newMerged = $lockedTransactions[$newKey]
+                    ->push($lockedTx)
+                    ->sortBy('id')
+                    ->values();
+
+                if ($oldItem) {
+                    $this->recalculateBucket(
+                        item: $oldItem,
+                        canonicalCabangId: $oldCanonicalCabangId,
+                        transactions: $oldRemaining,
+                        baseStock: $oldBaseStock,
+                        stocks: $lockedStocks[$oldKey],
+                    );
+                }
+
+                $this->recalculateBucket(
+                    item: $newItem,
+                    canonicalCabangId: $newCanonicalCabangId,
+                    transactions: $newMerged,
+                    baseStock: $newBaseStock,
+                    stocks: $lockedStocks[$newKey],
+                    adjustmentTargetOverrides: $adjustmentOverrides,
+                    editedAdjustmentId: $newType === InventoryTransaction::TYPE_ADJUSTMENT ? (int) $lockedTx->id : null,
+                );
+            }
+
+            return $lockedTx->refresh();
+        });
+    }
+
+    public function deleteTransaction(InventoryTransaction $transaction): void
+    {
+        InventoryAccess::authorize();
+
+        DB::transaction(function () use ($transaction): void {
+            $lockedTx = InventoryTransaction::query()
+                ->lockForUpdate()
+                ->findOrFail($transaction->getKey());
+
+            if ($lockedTx->isAutomaticSessionReport()) {
+                throw ValidationException::withMessages([
+                    'transaksi' => 'Transaksi stok otomatis dari Rekap Sesi tidak dapat dihapus. Lakukan pembatalan atau koreksi melalui sumber Rekap Sesi.',
+                ]);
+            }
+
+            $itemId = (int) $lockedTx->inventory_item_id;
+            $canonicalCabangId = InventoryBranches::normalizeCabangIdForWrite((string) $lockedTx->cabang_id)
+                ?? (string) $lockedTx->cabang_id;
+
+            $item = InventoryItem::query()
+                ->whereKey($itemId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $stocks = $this->lockBranchStocks($itemId, $canonicalCabangId);
+            $transactions = $this->lockBucketTransactions($itemId, $canonicalCabangId);
+
+            $currentSum = (int) $stocks->sum(fn (InventoryStock $stock): int => (int) $stock->jumlah);
+            $baseStock = $transactions->isEmpty()
+                ? $currentSum
+                : (int) $transactions->first()->stok_sebelum;
+
+            $remaining = $transactions
+                ->reject(fn (InventoryTransaction $itemTx): bool => $itemTx->id === $lockedTx->id)
+                ->values();
+
+            $lockedTx->delete();
+
+            $this->recalculateBucket(
+                item: $item,
+                canonicalCabangId: $canonicalCabangId,
+                transactions: $remaining,
+                baseStock: $baseStock,
+                stocks: $stocks,
+            );
+        });
     }
 
     public function summary(?string $cabangId = null): array
@@ -589,6 +900,192 @@ class InventoryService
             ]);
 
             $remaining -= $deduct;
+        }
+    }
+
+    /**
+     * Kunci seluruh transaksi pada satu kelompok (barang, cabang kanonis)
+     * dalam urutan ledger id menaik agar recalculation berjalan deterministik.
+     *
+     * @return Collection<int, InventoryTransaction>
+     */
+    private function lockBucketTransactions(int $itemId, string $canonicalCabangId): Collection
+    {
+        $memberIds = InventoryBranches::expandCabangIds($canonicalCabangId) ?? [$canonicalCabangId];
+
+        return InventoryTransaction::query()
+            ->where('inventory_item_id', $itemId)
+            ->whereIn('cabang_id', $memberIds)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+    }
+
+    /**
+     * Hitung ulang stok_sebelum, stok_sesudah, dan saldo cabang secara atomik.
+     *
+     * @param  Collection<int, InventoryTransaction>  $transactions
+     * @param  Collection<string, InventoryStock>  $stocks
+     * @param  array<int, int>  $adjustmentTargetOverrides
+     */
+    private function recalculateBucket(
+        InventoryItem $item,
+        string $canonicalCabangId,
+        Collection $transactions,
+        int $baseStock,
+        Collection $stocks,
+        array $adjustmentTargetOverrides = [],
+        ?int $editedAdjustmentId = null,
+    ): void {
+        $running = $baseStock;
+        $lastCreatedAt = null;
+
+        foreach ($transactions as $tx) {
+            $before = $running;
+            $type = $tx->jenis_transaksi;
+
+            if ($type === InventoryTransaction::TYPE_IN) {
+                $qty = (int) $tx->jumlah;
+                $after = $before + $qty;
+            } elseif ($type === InventoryTransaction::TYPE_OUT) {
+                $qty = (int) $tx->jumlah;
+                $after = $before - $qty;
+
+                if ($after < 0 && ! $tx->isAutomaticSessionReport()) {
+                    throw ValidationException::withMessages([
+                        'jumlah' => sprintf(
+                            'Stok tidak mencukupi untuk transaksi %s (akan menjadi %s %s). Stok tersedia sebelum transaksi tersebut: %s %s.',
+                            $tx->nomor_transaksi,
+                            number_format($after, 0, ',', '.'),
+                            $item->satuan,
+                            number_format($before, 0, ',', '.'),
+                            $item->satuan,
+                        ),
+                    ]);
+                }
+            } else {
+                $targetActual = $adjustmentTargetOverrides[(int) $tx->id] ?? (int) $tx->stok_sesudah;
+
+                if ($targetActual < 0) {
+                    throw ValidationException::withMessages([
+                        'stok_aktual' => 'Stok aktual tidak boleh negatif.',
+                    ]);
+                }
+
+                if ($editedAdjustmentId !== null && (int) $tx->id === $editedAdjustmentId && $targetActual === $before) {
+                    throw ValidationException::withMessages([
+                        'stok_aktual' => 'Stok aktual sama dengan stok sebelum transaksi ('.number_format($before, 0, ',', '.').' '.$item->satuan.'). Gunakan fitur Hapus jika transaksi ini tidak diperlukan.',
+                    ]);
+                }
+
+                $after = $targetActual;
+                $qty = abs($after - $before);
+            }
+
+            $tx->stok_sebelum = $before;
+            $tx->stok_sesudah = $after;
+            $tx->jumlah = $qty;
+
+            if ($tx->isDirty()) {
+                $tx->save();
+            }
+
+            $running = $after;
+            if ($tx->created_at !== null) {
+                $lastCreatedAt = $lastCreatedAt === null || $tx->created_at->gt($lastCreatedAt)
+                    ? $tx->created_at
+                    : $lastCreatedAt;
+            }
+        }
+
+        $canonicalStock = $stocks->get($canonicalCabangId);
+        if (! $canonicalStock) {
+            $this->insertStockIfMissing((int) $item->id, $canonicalCabangId, (int) $item->min_stok_default);
+            $stocks = $this->lockBranchStocks((int) $item->id, $canonicalCabangId);
+            $canonicalStock = $stocks->get($canonicalCabangId);
+        }
+
+        $this->syncBucketStockLevel(
+            stocks: $stocks,
+            canonicalStock: $canonicalStock,
+            targetStock: $running,
+            lastTransactionAt: $lastCreatedAt,
+            hasTransactions: $transactions->isNotEmpty(),
+        );
+    }
+
+    /**
+     * @param  Collection<string, InventoryStock>  $stocks
+     */
+    private function syncBucketStockLevel(
+        Collection $stocks,
+        ?InventoryStock $canonicalStock,
+        int $targetStock,
+        ?Carbon $lastTransactionAt,
+        bool $hasTransactions,
+    ): void {
+        if (! $canonicalStock) {
+            return;
+        }
+
+        $currentSum = (int) $stocks->sum(fn (InventoryStock $stock): int => (int) $stock->jumlah);
+        $delta = $targetStock - $currentSum;
+
+        if ($delta > 0) {
+            $canonicalStock->update([
+                'jumlah' => (int) $canonicalStock->jumlah + $delta,
+            ]);
+        } elseif ($delta < 0) {
+            $remaining = -$delta;
+            $ordered = collect([$canonicalStock])
+                ->merge($stocks->except($canonicalStock->cabang_id)->sortKeys());
+
+            foreach ($ordered as $stock) {
+                if ($remaining <= 0) {
+                    break;
+                }
+
+                $available = max(0, (int) $stock->jumlah);
+                $deduct = min($available, $remaining);
+
+                if ($deduct <= 0) {
+                    continue;
+                }
+
+                $stock->update([
+                    'jumlah' => (int) $stock->jumlah - $deduct,
+                ]);
+
+                $remaining -= $deduct;
+            }
+
+            if ($remaining > 0) {
+                $canonicalStock->refresh();
+                $canonicalStock->update([
+                    'jumlah' => (int) $canonicalStock->jumlah - $remaining,
+                ]);
+            }
+        }
+
+        if (! $hasTransactions) {
+            foreach ($stocks as $stock) {
+                if ($stock->last_transaction_at !== null) {
+                    $stock->update(['last_transaction_at' => null]);
+                }
+            }
+
+            return;
+        }
+
+        if ($lastTransactionAt !== null) {
+            $canonicalStock->refresh();
+            $canonicalStock->update(['last_transaction_at' => $lastTransactionAt]);
+
+            foreach ($stocks->except($canonicalStock->cabang_id) as $memberStock) {
+                if ($memberStock->last_transaction_at !== null && $memberStock->last_transaction_at->gt($lastTransactionAt)) {
+                    $memberStock->update(['last_transaction_at' => $lastTransactionAt]);
+                }
+            }
         }
     }
 
