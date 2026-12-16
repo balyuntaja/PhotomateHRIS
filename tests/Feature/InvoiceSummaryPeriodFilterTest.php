@@ -3,10 +3,12 @@
 namespace Tests\Feature;
 
 use App\Filament\Resources\InvoiceResource\Pages\ListInvoices;
+use App\Models\Cabang;
 use App\Models\Invoice;
 use App\Models\Karyawan;
 use App\Models\Perusahaan;
 use App\Models\Role;
+use App\Models\Schedule;
 use App\Services\InvoiceSummaryService;
 use App\Utils\MonthHelper;
 use Carbon\Carbon;
@@ -474,6 +476,142 @@ class InvoiceSummaryPeriodFilterTest extends TestCase
         $this->actingAs($crew->refresh());
 
         Livewire::test(ListInvoices::class)->assertForbidden();
+    }
+
+    public function test_daftar_event_dan_modal_detail_mengikuti_filter_periode_bulanan_serta_mendukung_jadwal_non_invoice(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-16 10:00:00', 'Asia/Jakarta'));
+
+        $cabangSharing = Cabang::create([
+            'cabang_id' => 'C0007',
+            'perusahaan_id' => 'P0001',
+            'nama_cabang' => 'Express Sharing Profit',
+        ]);
+
+        // Event November (bulan lalu, sudah selesai)
+        $novInvoice = $this->makeInvoice([
+            'invoice_number' => 'INV-PMT-2026-NOV-EVT',
+            'event_name' => 'Gala Dinner November',
+            'client_name' => 'PT November Jaya',
+            'event_date' => '2026-11-18',
+            'event_end_date' => '2026-11-18',
+            'total' => 2800000,
+            'status' => 'Lunas',
+        ]);
+
+        // Event Desember awal (sudah selesai dalam bulan berjalan) & Desember mendatang
+        $decPastInvoice = $this->makeInvoice([
+            'invoice_number' => 'INV-PMT-2026-DEC-PAST',
+            'event_name' => 'Seminar Awal Desember',
+            'client_name' => 'Kampus Malang',
+            'event_date' => '2026-12-05',
+            'event_end_date' => '2026-12-05',
+            'total' => 1900000,
+            'status' => 'Lunas',
+        ]);
+
+        $decUpcomingInvoice = $this->makeInvoice([
+            'invoice_number' => 'INV-PMT-2026-DEC-UP',
+            'event_name' => 'Year End Party Desember',
+            'client_name' => 'Bank Jatim',
+            'event_date' => '2026-12-26',
+            'event_end_date' => '2026-12-26',
+            'total' => 4500000,
+            'status' => 'Belum Dibayar',
+        ]);
+
+        // Event Januari 2027 (bulan depan, tetap masih dalam 30 hari kalender dari 16 Des,
+        // namun pada periode bulanan Desember 2026 TIDAK boleh tampil di Desember!)
+        $janInvoice = $this->makeInvoice([
+            'invoice_number' => 'INV-PMT-2027-JAN-EVT',
+            'event_name' => 'Kickoff Januari 2027',
+            'client_name' => 'PT Januari Maju',
+            'event_date' => '2027-01-05',
+            'event_end_date' => '2027-01-05',
+            'total' => 3600000,
+            'status' => 'Belum Dibayar',
+        ]);
+
+        // Schedule Non-Invoice Sharing Profit di tahun 2028 -> memastikan tahun 2028 tersedia & muncul di Februari 2028
+        $futureSharingSchedule = Schedule::create([
+            'cabang_id' => $cabangSharing->cabang_id,
+            'service_category' => Schedule::CATEGORY_EXPRESS,
+            'express_service_type' => Schedule::EXPRESS_SHARING_PROFIT,
+            'client_name' => 'Mitra Bazar 2028',
+            'title' => 'Bazar Sharing Profit 2028',
+            'start_date' => '2028-02-14',
+            'end_date' => '2028-02-14',
+            'used' => 1,
+            'capacity' => 2,
+            'agreed_revenue' => 3000000,
+            'is_active' => true,
+            'sync_status' => Schedule::SYNC_STATUS_MANUAL,
+        ]);
+
+        $this->actingAs($this->makeSuperAdmin());
+
+        // 1. Default Desember 2026: hanya event Desember (baik yang sudah selesai 5 Des maupun yang akan datang 26 Des),
+        //    event 5 Jan 2027 (walaupun < 30 hari dari 16 Des) tidak boleh muncul di Desember 2026!
+        $component = Livewire::test(ListInvoices::class)
+            ->assertSeeInOrder([
+                'Periode Invoices',
+                'Periode: Desember 2026',
+                'Event Periode Bulanan',
+                '2 Event',
+                '1–31 Desember 2026',
+                'Belum Dibayar',
+            ])
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2026-DEC-PAST"')
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2026-DEC-UP"')
+            ->assertSee('Selesai')
+            ->assertDontSeeHtml('data-upcoming-event="INV-PMT-2026-NOV-EVT"')
+            ->assertDontSeeHtml('data-upcoming-event="INV-PMT-2027-JAN-EVT"')
+            ->assertSeeHtml('<option value="2028">2028</option>');
+
+        // 2. Pindah ke November 2026: event section menampilkan event November & modal detail tetap bisa dibuka
+        $component->set('summaryMonth', 11)
+            ->set('summaryYear', 2026)
+            ->assertSee('Event Periode Bulanan')
+            ->assertSee('1 Event')
+            ->assertSee('1–30 November 2026')
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2026-NOV-EVT"')
+            ->assertDontSeeHtml('data-upcoming-event="INV-PMT-2026-DEC-UP"')
+            ->call('openEventDetailModal', 'inv-' . $novInvoice->id)
+            ->assertSet('selectedUpcomingEventKey', 'inv-' . $novInvoice->id)
+            ->assertSeeHtml('data-testid="event-detail-modal"')
+            ->assertSee('Gala Dinner November')
+            ->call('closeEventDetailModal');
+
+        // 3. Pindah ke Januari 2027: hanya event Januari 2027 yang muncul
+        $component->set('summaryMonth', 1)
+            ->set('summaryYear', 2027)
+            ->assertSee('1–31 Januari 2027')
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2027-JAN-EVT"')
+            ->assertDontSeeHtml('data-upcoming-event="INV-PMT-2026-DEC-UP"');
+
+        // 4. Pindah ke Februari 2028: jadwal non-invoice Sharing Profit 2028 tampil sesuai periode
+        $component->set('summaryMonth', 2)
+            ->set('summaryYear', 2028)
+            ->assertSee('1–29 Februari 2028')
+            ->assertSeeHtml('data-upcoming-event="sch-' . $futureSharingSchedule->id . '"')
+            ->assertSee('Bazar Sharing Profit 2028');
+
+        // 5. Klik Semua Periode: heading menjadi Daftar Event, seluruh 5 event tampil
+        $component->call('setAllPeriods')
+            ->assertSee('Daftar Event')
+            ->assertSee('5 Event')
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2026-NOV-EVT"')
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2026-DEC-PAST"')
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2026-DEC-UP"')
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2027-JAN-EVT"')
+            ->assertSeeHtml('data-upcoming-event="sch-' . $futureSharingSchedule->id . '"');
+
+        // 6. Kembali ke Bulan Ini (Desember 2026)
+        $component->call('selectCurrentPeriod')
+            ->assertSee('Event Periode Bulanan')
+            ->assertSee('2 Event')
+            ->assertSeeHtml('data-upcoming-event="INV-PMT-2026-DEC-UP"')
+            ->assertDontSeeHtml('data-upcoming-event="INV-PMT-2027-JAN-EVT"');
     }
 
     protected function makeSuperAdmin(): Karyawan

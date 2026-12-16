@@ -6,6 +6,8 @@
      * @var bool|null $hasNonExpressUpcoming
      * @var int $upcomingPreviewLimit
      * @var bool $showAllUpcomingEvents
+     * @var bool|null $showAllPeriods
+     * @var string|null $activeSummaryPeriodLabel
      * @var array<int, array<string, mixed>> $paymentSummaryCards
      * @var string $upcomingWindowLabel
      * @var string|null $selectedPaymentStatus
@@ -116,7 +118,80 @@
 @endphp
 
 <div class="space-y-5" data-testid="invoice-summary-dashboard">
-    {{-- A. Section: Event 30 Hari ke Depan (Compact Premium Event Cards) --}}
+    {{-- Filter Periode Bulanan (Berlaku untuk Event, Ringkasan Status Pembayaran, & Tabel Invoices) --}}
+    <div
+        data-testid="invoice-summary-period-bar"
+        class="flex flex-col gap-2.5 rounded-2xl border border-gray-200/90 bg-white px-4 py-2.5 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-gray-800 dark:bg-gray-900"
+    >
+        <div class="flex flex-wrap items-center gap-2">
+            <div class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-gray-100">
+                <x-filament::icon icon="heroicon-m-funnel" class="h-4 w-4 text-primary-600 dark:text-primary-400" />
+                <span>Periode Invoices</span>
+            </div>
+
+            <span
+                data-testid="active-summary-period-badge"
+                class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {{ ($showAllPeriods ?? false) ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-700/60 dark:bg-indigo-950/40 dark:text-indigo-300' : 'border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-700/60 dark:bg-primary-950/40 dark:text-primary-300' }}"
+            >
+                <x-filament::icon icon="heroicon-m-calendar-days" class="h-3.5 w-3.5 shrink-0" />
+                <span>Periode: {{ $activeSummaryPeriodLabel }}</span>
+            </span>
+
+            <span class="hidden text-[11px] text-gray-400 lg:inline dark:text-gray-500">
+                Berdasarkan Tanggal Acara · Sinkron untuk event, ringkasan &amp; tabel
+            </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            <label for="invoice-summary-month" class="sr-only">Filter Bulan Acara</label>
+            <select
+                id="invoice-summary-month"
+                wire:model.live="summaryMonth"
+                data-testid="summary-month-select"
+                aria-label="Filter Bulan Acara"
+                class="h-8 rounded-lg border border-gray-300 bg-white py-1 pr-7 pl-2.5 text-xs font-medium text-gray-800 shadow-xs transition-colors focus:border-primary-500 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 {{ ($showAllPeriods ?? false) ? 'opacity-65' : '' }}"
+            >
+                @foreach ($monthOptions as $monthNumber => $monthLabel)
+                    <option value="{{ $monthNumber }}">{{ $monthLabel }}</option>
+                @endforeach
+            </select>
+
+            <label for="invoice-summary-year" class="sr-only">Filter Tahun Acara</label>
+            <select
+                id="invoice-summary-year"
+                wire:model.live="summaryYear"
+                data-testid="summary-year-select"
+                aria-label="Filter Tahun Acara"
+                class="h-8 rounded-lg border border-gray-300 bg-white py-1 pr-7 pl-2.5 text-xs font-medium text-gray-800 shadow-xs transition-colors focus:border-primary-500 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 {{ ($showAllPeriods ?? false) ? 'opacity-65' : '' }}"
+            >
+                @foreach ($availableYears as $yearOption)
+                    <option value="{{ $yearOption }}">{{ $yearOption }}</option>
+                @endforeach
+            </select>
+
+            <button
+                type="button"
+                wire:click="setAllPeriods"
+                data-testid="summary-all-periods-btn"
+                class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors {{ ($showAllPeriods ?? false) ? 'border-primary-600 bg-primary-600 text-white shadow-xs dark:border-primary-500 dark:bg-primary-500' : 'border-gray-300 bg-gray-50 text-gray-700 hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700' }}"
+            >
+                <span>Semua Periode</span>
+            </button>
+
+            @if (! $isCurrentPeriod)
+                <button
+                    type="button"
+                    wire:click="selectCurrentPeriod"
+                    data-testid="summary-current-period-btn"
+                    class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-600 transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
+                >
+                    <span>Bulan Ini</span>
+                </button>
+            @endif
+        </div>
+    </div>
+
+    {{-- A. Section: Event Periode Bulanan (Compact Premium Event Cards) --}}
     <section
         aria-labelledby="upcoming-events-heading"
         class="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900"
@@ -126,7 +201,7 @@
             <div class="min-w-0">
                 <div class="flex flex-wrap items-baseline gap-2">
                     <h2 id="upcoming-events-heading" class="text-[15px] font-semibold tracking-tight text-gray-900 dark:text-white">
-                        Event 30 Hari ke Depan
+                        {{ ($showAllPeriods ?? false) ? 'Daftar Event' : 'Event Periode Bulanan' }}
                     </h2>
                     <span class="text-xs text-gray-300 dark:text-gray-600">·</span>
                     <span class="text-xs font-medium tabular-nums text-gray-600 dark:text-gray-300">
@@ -172,10 +247,18 @@
         @if ($upcomingEvents->isEmpty())
             <div class="px-4 py-7 text-center sm:px-5">
                 <p class="text-sm font-medium text-gray-900 dark:text-gray-100">
-                    Tidak ada event dalam 30 hari ke depan
+                    @if ($showAllPeriods ?? false)
+                        Belum ada event aktif
+                    @else
+                        Tidak ada event pada periode {{ $activeSummaryPeriodLabel }}
+                    @endif
                 </p>
                 <p class="mx-auto mt-1 max-w-md text-xs text-gray-500 dark:text-gray-400">
-                    Belum ada jadwal acara aktif pada rentang {{ $upcomingWindowLabel }} dari modul Invoice maupun CMS Schedules.
+                    @if ($showAllPeriods ?? false)
+                        Belum ada jadwal acara aktif dari modul Invoice maupun CMS Schedules.
+                    @else
+                        Belum ada jadwal acara aktif pada rentang {{ $upcomingWindowLabel }} dari modul Invoice maupun CMS Schedules.
+                    @endif
                 </p>
             </div>
         @elseif ($visibleUpcomingEvents->isEmpty())
@@ -228,7 +311,8 @@
                                         <span @class([
                                             'text-[11px]',
                                             'font-medium text-amber-700 dark:text-amber-400' => $event['is_urgent'],
-                                            'text-gray-500 dark:text-gray-400' => ! $event['is_urgent'],
+                                            'text-gray-400 dark:text-gray-500' => ! $event['is_urgent'] && ($event['is_past'] ?? false),
+                                            'text-gray-500 dark:text-gray-400' => ! $event['is_urgent'] && ! ($event['is_past'] ?? false),
                                         ])>
                                             {{ $event['relative_day_label'] }}
                                         </span>
@@ -384,81 +468,8 @@
         @endif
     </section>
 
-    {{-- B. Section: Filter Periode Bulanan & Ringkasan Status Pembayaran --}}
+    {{-- B. Section: Ringkasan Status Pembayaran --}}
     <section aria-label="Ringkasan Status Pembayaran" class="space-y-3">
-        {{-- Filter Periode Bulanan (Berdasarkan Tanggal Acara) --}}
-        <div
-            data-testid="invoice-summary-period-bar"
-            class="flex flex-col gap-2.5 rounded-2xl border border-gray-200/90 bg-white px-4 py-2.5 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-gray-800 dark:bg-gray-900"
-        >
-            <div class="flex flex-wrap items-center gap-2">
-                <div class="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-gray-100">
-                    <x-filament::icon icon="heroicon-m-funnel" class="h-4 w-4 text-primary-600 dark:text-primary-400" />
-                    <span>Ringkasan Invoice</span>
-                </div>
-
-                <span
-                    data-testid="active-summary-period-badge"
-                    class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold {{ $showAllPeriods ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-700/60 dark:bg-indigo-950/40 dark:text-indigo-300' : 'border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-700/60 dark:bg-primary-950/40 dark:text-primary-300' }}"
-                >
-                    <x-filament::icon icon="heroicon-m-calendar-days" class="h-3.5 w-3.5 shrink-0" />
-                    <span>Periode: {{ $activeSummaryPeriodLabel }}</span>
-                </span>
-
-                <span class="hidden text-[11px] text-gray-400 lg:inline dark:text-gray-500">
-                    Berdasarkan Tanggal Acara · Sinkron dengan tabel
-                </span>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-2">
-                <label for="invoice-summary-month" class="sr-only">Filter Bulan Acara</label>
-                <select
-                    id="invoice-summary-month"
-                    wire:model.live="summaryMonth"
-                    data-testid="summary-month-select"
-                    aria-label="Filter Bulan Acara"
-                    class="h-8 rounded-lg border border-gray-300 bg-white py-1 pr-7 pl-2.5 text-xs font-medium text-gray-800 shadow-xs transition-colors focus:border-primary-500 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 {{ $showAllPeriods ? 'opacity-65' : '' }}"
-                >
-                    @foreach ($monthOptions as $monthNumber => $monthLabel)
-                        <option value="{{ $monthNumber }}">{{ $monthLabel }}</option>
-                    @endforeach
-                </select>
-
-                <label for="invoice-summary-year" class="sr-only">Filter Tahun Acara</label>
-                <select
-                    id="invoice-summary-year"
-                    wire:model.live="summaryYear"
-                    data-testid="summary-year-select"
-                    aria-label="Filter Tahun Acara"
-                    class="h-8 rounded-lg border border-gray-300 bg-white py-1 pr-7 pl-2.5 text-xs font-medium text-gray-800 shadow-xs transition-colors focus:border-primary-500 focus:ring-primary-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-100 {{ $showAllPeriods ? 'opacity-65' : '' }}"
-                >
-                    @foreach ($availableYears as $yearOption)
-                        <option value="{{ $yearOption }}">{{ $yearOption }}</option>
-                    @endforeach
-                </select>
-
-                <button
-                    type="button"
-                    wire:click="setAllPeriods"
-                    data-testid="summary-all-periods-btn"
-                    class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors {{ $showAllPeriods ? 'border-primary-600 bg-primary-600 text-white shadow-xs dark:border-primary-500 dark:bg-primary-500' : 'border-gray-300 bg-gray-50 text-gray-700 hover:border-primary-300 hover:bg-primary-50/60 hover:text-primary-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700' }}"
-                >
-                    <span>Semua Periode</span>
-                </button>
-
-                @if (! $isCurrentPeriod)
-                    <button
-                        type="button"
-                        wire:click="selectCurrentPeriod"
-                        data-testid="summary-current-period-btn"
-                        class="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-600 transition-colors hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
-                    >
-                        <span>Bulan Ini</span>
-                    </button>
-                @endif
-            </div>
-        </div>
-
         {{-- 3 Kartu Summary Status Pembayaran --}}
         <div class="grid grid-cols-1 gap-3.5 md:grid-cols-3">
         @foreach ($paymentSummaryCards as $card)

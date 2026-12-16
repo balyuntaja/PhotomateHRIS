@@ -76,12 +76,57 @@ class InvoiceSummaryService
     }
 
     /**
+     * Daftar event dari modul Invoice dan CMS Schedules untuk periode bulanan yang dipilih
+     * (berdasarkan Tanggal Acara / start_date dan timezone Asia/Jakarta).
+     * Jika $year atau $month bernilai null (mode Semua Periode), seluruh event aktif dikembalikan.
+     *
+     * @return Collection<int, array<string, mixed>>
+     */
+    public function getPeriodEvents(
+        ?int $year = null,
+        ?int $month = null,
+        ?CarbonInterface $reference = null,
+    ): Collection {
+        $today = $this->today($reference);
+
+        if ($year !== null && $month !== null) {
+            [$startOfMonth, $endOfMonth] = $this->resolveMonthDateBounds($year, $month);
+
+            return $this->collectEventCards(
+                $today,
+                $startOfMonth->toDateString(),
+                $endOfMonth->toDateString(),
+                matchOverlap: false,
+                sortUpcomingFirst: false,
+            );
+        }
+
+        return $this->collectEventCards(
+            $today,
+            null,
+            null,
+            matchOverlap: false,
+            sortUpcomingFirst: true,
+        );
+    }
+
+    /**
+     * Ambil satu item detail event pada periode yang dipilih berdasarkan event_key.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getPeriodEventByKey(
+        string $eventKey,
+        ?int $year = null,
+        ?int $month = null,
+        ?CarbonInterface $reference = null,
+    ): ?array {
+        return $this->getPeriodEvents($year, $month, $reference)->firstWhere('event_key', $eventKey);
+    }
+
+    /**
      * Daftar event dari modul Invoice dan CMS Schedules yang berlangsung dalam rentang 30 hari ke depan
-     * berdasarkan timezone Asia/Jakarta:
-     * - Invoice berstatus Draft dan Dibatalkan tidak ditampilkan.
-     * - Event yang sudah lewat (tanggal selesai < hari ini) tidak ditampilkan.
-     * - Event multi-hari dan pasangan Invoice <-> Schedule ditampilkan satu kali tanpa duplikasi.
-     * - Diurutkan berdasarkan tanggal acara paling dekat.
+     * berdasarkan timezone Asia/Jakarta.
      *
      * @return Collection<int, array<string, mixed>>
      */
@@ -91,6 +136,39 @@ class InvoiceSummaryService
         $todayStr = $today->toDateString();
         $endWindowStr = $today->copy()->addDays(self::UPCOMING_DAYS)->toDateString();
 
+        return $this->collectEventCards(
+            $today,
+            $todayStr,
+            $endWindowStr,
+            matchOverlap: true,
+            sortUpcomingFirst: false,
+        );
+    }
+
+    /**
+     * Ambil satu item detail Event 30 Hari ke Depan berdasarkan event_key.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getUpcomingEventByKey(string $eventKey, ?CarbonInterface $reference = null): ?array
+    {
+        return $this->getUpcomingEvents($reference)->firstWhere('event_key', $eventKey);
+    }
+
+    /**
+     * Kumpulkan kartu event dari modul Invoice dan CMS Schedules tanpa duplikasi.
+     * - Invoice berstatus Draft dan Dibatalkan tidak ditampilkan.
+     * - Pasangan Invoice <-> Schedule ditampilkan satu kali tanpa duplikasi.
+     *
+     * @return Collection<int, array<string, mixed>>
+     */
+    private function collectEventCards(
+        Carbon $today,
+        ?string $windowStart,
+        ?string $windowEnd,
+        bool $matchOverlap,
+        bool $sortUpcomingFirst,
+    ): Collection {
         $hasScheduleIntegration = Schema::hasTable('schedules') && Schema::hasColumn('schedules', 'invoice_id');
 
         $invoiceRelations = ['cabang', 'invoiceItems', 'sessionReports.cabang', 'sessionReports.compensation', 'expressEvents'];
@@ -98,19 +176,30 @@ class InvoiceSummaryService
             $invoiceRelations[] = 'schedule.cabang';
         }
 
-        $invoices = Invoice::query()
+        $invoiceQuery = Invoice::query()
             ->with($invoiceRelations)
             ->whereNotNull('event_date')
-            ->whereNotIn('status', [self::STATUS_DRAFT, self::STATUS_CANCELLED])
-            ->whereDate('event_date', '<=', $endWindowStr)
-            ->where(function (Builder $query) use ($todayStr): void {
-                $query->whereDate('event_date', '>=', $todayStr)
-                    ->orWhere(function (Builder $multiDay) use ($todayStr): void {
-                        $multiDay->whereNotNull('event_end_date')
-                            ->whereDate('event_end_date', '>=', $todayStr);
+            ->whereNotIn('status', [self::STATUS_DRAFT, self::STATUS_CANCELLED]);
+
+        if ($windowStart !== null && $windowEnd !== null) {
+            if ($matchOverlap) {
+                $invoiceQuery
+                    ->whereDate('event_date', '<=', $windowEnd)
+                    ->where(function (Builder $query) use ($windowStart): void {
+                        $query->whereDate('event_date', '>=', $windowStart)
+                            ->orWhere(function (Builder $multiDay) use ($windowStart): void {
+                                $multiDay->whereNotNull('event_end_date')
+                                    ->whereDate('event_end_date', '>=', $windowStart);
+                            });
                     });
-            })
-            ->get();
+            } else {
+                $invoiceQuery
+                    ->whereDate('event_date', '>=', $windowStart)
+                    ->whereDate('event_date', '<=', $windowEnd);
+            }
+        }
+
+        $invoices = $invoiceQuery->get();
 
         $items = collect();
         $emittedInvoiceIds = [];
@@ -124,7 +213,7 @@ class InvoiceSummaryService
             $effectiveStart = $schedule?->start_date ?? $invoice->event_date;
             $effectiveEnd = $schedule?->end_date ?? $invoice->event_end_date;
 
-            if (! $this->isDateRangeWithinWindow($effectiveStart, $effectiveEnd, $todayStr, $endWindowStr)) {
+            if (! $this->matchesEventWindow($effectiveStart, $effectiveEnd, $windowStart, $windowEnd, $matchOverlap)) {
                 continue;
             }
 
@@ -137,14 +226,25 @@ class InvoiceSummaryService
         }
 
         if ($hasScheduleIntegration) {
-            $extraSchedules = Schedule::query()
+            $extraSchedulesQuery = Schedule::query()
                 ->active()
                 ->with(['cabang', 'invoice.cabang', 'invoice.invoiceItems', 'invoice.sessionReports.cabang', 'invoice.sessionReports.compensation', 'invoice.expressEvents'])
-                ->whereDate('start_date', '<=', $endWindowStr)
-                ->where('end_date', '>=', $todayStr)
-                ->when($emittedScheduleIds !== [], fn (Builder $q) => $q->whereNotIn('id', $emittedScheduleIds))
-                ->get();
+                ->whereNotNull('start_date')
+                ->when($emittedScheduleIds !== [], fn (Builder $q) => $q->whereNotIn('id', $emittedScheduleIds));
 
+            if ($windowStart !== null && $windowEnd !== null) {
+                if ($matchOverlap) {
+                    $extraSchedulesQuery
+                        ->whereDate('start_date', '<=', $windowEnd)
+                        ->where('end_date', '>=', $windowStart);
+                } else {
+                    $extraSchedulesQuery
+                        ->whereDate('start_date', '>=', $windowStart)
+                        ->whereDate('start_date', '<=', $windowEnd);
+                }
+            }
+
+            $extraSchedules = $extraSchedulesQuery->get();
             $matchingReportsByKey = $this->preloadSharingProfitSessionReports($extraSchedules);
 
             foreach ($extraSchedules as $schedule) {
@@ -170,8 +270,33 @@ class InvoiceSummaryService
             }
         }
 
+        $todayStr = $today->toDateString();
+
         return $items
-            ->sort(function (array $a, array $b): int {
+            ->sort(function (array $a, array $b) use ($sortUpcomingFirst, $todayStr): int {
+                if ($sortUpcomingFirst) {
+                    $aUpcoming = (string) $a['sort_end_date'] >= $todayStr;
+                    $bUpcoming = (string) $b['sort_end_date'] >= $todayStr;
+
+                    if ($aUpcoming !== $bUpcoming) {
+                        return $aUpcoming ? -1 : 1;
+                    }
+
+                    if (! $aUpcoming && ! $bUpcoming) {
+                        $cmpStartDesc = strcmp((string) $b['sort_start_date'], (string) $a['sort_start_date']);
+                        if ($cmpStartDesc !== 0) {
+                            return $cmpStartDesc;
+                        }
+
+                        $cmpEndDesc = strcmp((string) $b['sort_end_date'], (string) $a['sort_end_date']);
+                        if ($cmpEndDesc !== 0) {
+                            return $cmpEndDesc;
+                        }
+
+                        return ($b['id'] <=> $a['id']);
+                    }
+                }
+
                 $cmpStart = strcmp((string) $a['sort_start_date'], (string) $b['sort_start_date']);
                 if ($cmpStart !== 0) {
                     return $cmpStart;
@@ -185,16 +310,6 @@ class InvoiceSummaryService
                 return ($a['id'] <=> $b['id']);
             })
             ->values();
-    }
-
-    /**
-     * Ambil satu item detail Event 30 Hari ke Depan berdasarkan event_key.
-     *
-     * @return array<string, mixed>|null
-     */
-    public function getUpcomingEventByKey(string $eventKey, ?CarbonInterface $reference = null): ?array
-    {
-        return $this->getUpcomingEvents($reference)->firstWhere('event_key', $eventKey);
     }
 
     /**
@@ -233,6 +348,30 @@ class InvoiceSummaryService
             ->all();
     }
 
+    private function matchesEventWindow(
+        ?CarbonInterface $startDate,
+        ?CarbonInterface $endDate,
+        ?string $windowStart,
+        ?string $windowEnd,
+        bool $matchOverlap,
+    ): bool {
+        if (! $startDate) {
+            return false;
+        }
+
+        if ($windowStart === null || $windowEnd === null) {
+            return true;
+        }
+
+        if ($matchOverlap) {
+            return $this->isDateRangeWithinWindow($startDate, $endDate, $windowStart, $windowEnd);
+        }
+
+        $startStr = $startDate->format('Y-m-d');
+
+        return $startStr >= $windowStart && $startStr <= $windowEnd;
+    }
+
     private function isDateRangeWithinWindow(
         ?CarbonInterface $startDate,
         ?CarbonInterface $endDate,
@@ -269,10 +408,14 @@ class InvoiceSummaryService
             : $start->copy();
 
         $daysUntil = (int) $today->diffInDays($start, false);
+        $isPast = $end->lt($today);
 
         if ($start->lt($today) && $end->gte($today)) {
             $relativeLabel = 'Sedang berlangsung';
             $isUrgent = true;
+        } elseif ($isPast) {
+            $relativeLabel = 'Selesai';
+            $isUrgent = false;
         } elseif ($daysUntil === 0) {
             $relativeLabel = 'Hari ini';
             $isUrgent = true;
@@ -337,6 +480,7 @@ class InvoiceSummaryService
             'date_badge' => $dateBadge,
             'relative_day_label' => $relativeLabel,
             'is_urgent' => $isUrgent,
+            'is_past' => $isPast,
             'total' => $amounts['total'],
             'formatted_total' => $invoice !== null ? RupiahHelper::format($amounts['total']) : null,
             'paid_amount' => $amounts['paid_amount'],
@@ -547,6 +691,19 @@ class InvoiceSummaryService
     }
 
     /**
+     * @return array{0: Carbon, 1: Carbon}
+     */
+    private function resolveMonthDateBounds(int $year, int $month): array
+    {
+        $safeYear = max(1, $year);
+        $safeMonth = max(1, min(12, $month));
+        $startOfMonth = Carbon::create($safeYear, $safeMonth, 1, 0, 0, 0, self::TIMEZONE)->startOfMonth();
+        $endOfMonth = $startOfMonth->copy()->endOfMonth();
+
+        return [$startOfMonth, $endOfMonth];
+    }
+
+    /**
      * Terapkan filter periode bulanan berdasarkan Tanggal Acara (`event_date`).
      * Jika $year atau $month bernilai null (mode Semua Periode), query tidak dibatasi tanggal.
      */
@@ -559,10 +716,7 @@ class InvoiceSummaryService
             return $query;
         }
 
-        $safeYear = max(1, $year);
-        $safeMonth = max(1, min(12, $month));
-        $startOfMonth = Carbon::create($safeYear, $safeMonth, 1, 0, 0, 0, self::TIMEZONE)->startOfMonth();
-        $endOfMonth = $startOfMonth->copy()->endOfMonth();
+        [$startOfMonth, $endOfMonth] = $this->resolveMonthDateBounds($year, $month);
 
         return $query
             ->whereDate('event_date', '>=', $startOfMonth->toDateString())
@@ -578,11 +732,47 @@ class InvoiceSummaryService
     {
         $currentYear = (int) $this->today($reference)->year;
 
-        $years = Invoice::query()
+        $invoiceDates = Invoice::query()
             ->whereNotNull('event_date')
             ->select('event_date')
             ->distinct()
-            ->pluck('event_date')
+            ->pluck('event_date');
+
+        $years = $this->extractYearsFromDates($invoiceDates);
+
+        if (Schema::hasTable('schedules')) {
+            $scheduleDates = Schedule::query()
+                ->active()
+                ->whereNotNull('start_date')
+                ->select('start_date')
+                ->distinct()
+                ->pluck('start_date');
+
+            $years = $years->merge($this->extractYearsFromDates($scheduleDates));
+        }
+
+        $sortedYears = $years
+            ->push($currentYear)
+            ->unique()
+            ->sortDesc()
+            ->values()
+            ->all();
+
+        $options = [];
+        foreach ($sortedYears as $year) {
+            $options[(int) $year] = (int) $year;
+        }
+
+        return $options;
+    }
+
+    /**
+     * @param  Collection<int, mixed>  $dates
+     * @return Collection<int, int>
+     */
+    private function extractYearsFromDates(Collection $dates): Collection
+    {
+        return $dates
             ->map(function (mixed $date): ?int {
                 if ($date instanceof CarbonInterface) {
                     return (int) $date->year;
@@ -594,19 +784,7 @@ class InvoiceSummaryService
 
                 return null;
             })
-            ->filter(fn (?int $year): bool => $year !== null && $year > 0)
-            ->push($currentYear)
-            ->unique()
-            ->sortDesc()
-            ->values()
-            ->all();
-
-        $options = [];
-        foreach ($years as $year) {
-            $options[(int) $year] = (int) $year;
-        }
-
-        return $options;
+            ->filter(fn (?int $year): bool => $year !== null && $year > 0);
     }
 
     /**
@@ -619,6 +797,34 @@ class InvoiceSummaryService
         }
 
         return MonthHelper::formatPeriod(max(1, min(12, $month)), $year);
+    }
+
+    /**
+     * Rentang tanggal lengkap untuk periode bulanan yang dipilih (atau "Semua Periode").
+     */
+    public function formatPeriodDateRange(?int $year = null, ?int $month = null): string
+    {
+        if ($year === null || $month === null) {
+            return 'Semua Periode';
+        }
+
+        [$startOfMonth, $endOfMonth] = $this->resolveMonthDateBounds($year, $month);
+
+        return self::formatEventDateRange($startOfMonth, $endOfMonth);
+    }
+
+    /**
+     * Rentang tanggal ringkas untuk periode bulanan yang dipilih (atau "Semua Periode").
+     */
+    public function formatCompactPeriodDateRange(?int $year = null, ?int $month = null): string
+    {
+        if ($year === null || $month === null) {
+            return 'Semua Periode';
+        }
+
+        [$startOfMonth, $endOfMonth] = $this->resolveMonthDateBounds($year, $month);
+
+        return self::formatCompactEventDateRange($startOfMonth, $endOfMonth);
     }
 
     /**
@@ -811,7 +1017,7 @@ class InvoiceSummaryService
 
     /**
      * Format tanggal acara ringkas (contoh: "08 Des 2026", "29–31 Okt 2026")
-     * untuk tampilan baris Event 30 Hari ke Depan.
+     * untuk tampilan kartu agenda event di menu Invoices.
      */
     public static function formatCompactEventDateRange(?CarbonInterface $startDate, ?CarbonInterface $endDate = null): string
     {

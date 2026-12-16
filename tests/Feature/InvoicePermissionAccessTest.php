@@ -177,9 +177,9 @@ class InvoicePermissionAccessTest extends TestCase
         $this->assertNotNull($invoice);
         $this->assertSame('Event Peluncuran Produk Awal', $invoice->event_name);
 
-        // 2. Pastikan Event 30 Hari ke Depan menampilkan event baru tersebut beserta link Edit yang valid
+        // 2. Pastikan Event Periode Bulanan menampilkan event baru tersebut beserta link Edit yang valid
         Livewire::test(ListInvoices::class)
-            ->assertSee('Event 30 Hari ke Depan')
+            ->assertSee('Event Periode Bulanan')
             ->assertSee('Event Peluncuran Produk Awal')
             ->assertSee('18 Okt 2026')
             ->assertSee('PT Klien Awal')

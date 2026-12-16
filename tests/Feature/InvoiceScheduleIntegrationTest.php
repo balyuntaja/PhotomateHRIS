@@ -646,6 +646,21 @@ class InvoiceScheduleIntegrationTest extends TestCase
         $this->assertContains('Wedding Legacy Tanpa Cabang', $upcomingNames);
         $this->assertContains('Ruang Riang Legacy CMS', $upcomingNames);
 
+        // Pada periode bulanan Oktober 2026: event Oktober yang sudah lewat tetap tampil dengan label Selesai,
+        // sedangkan event November 2026 baru tampil saat memilih periode November 2026.
+        $octoberEvents = app(InvoiceSummaryService::class)->getPeriodEvents(2026, 10);
+        $octoberNames = $octoberEvents->pluck('event_name')->all();
+        $this->assertContains('Event Sudah Lewat', $octoberNames);
+        $this->assertNotContains('Event Jauh Bulan Depan', $octoberNames);
+        $this->assertNotContains('Event Dikembalikan Ke Draft', $octoberNames);
+        $this->assertContains('Wedding Legacy Tanpa Cabang', $octoberNames);
+        $this->assertContains('Ruang Riang Legacy CMS', $octoberNames);
+        $this->assertSame('Selesai', $octoberEvents->firstWhere('event_name', 'Event Sudah Lewat')['relative_day_label']);
+
+        $novemberNames = app(InvoiceSummaryService::class)->getPeriodEvents(2026, 11)->pluck('event_name')->all();
+        $this->assertContains('Event Jauh Bulan Depan', $novemberNames);
+        $this->assertNotContains('Event Sudah Lewat', $novemberNames);
+
         $activePublicTitles = Schedule::active()->pluck('title')->all();
         $this->assertNotContains('Event Dikembalikan Ke Draft', $activePublicTitles);
         $this->assertContains('Ruang Riang Legacy CMS', $activePublicTitles);

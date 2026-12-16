@@ -110,7 +110,7 @@ class ListInvoices extends ListRecords
         }
 
         $this->showAllPeriods = false;
-        $this->resetPage();
+        $this->resetPeriodViewState();
     }
 
     public function updatedSummaryYear(mixed $value): void
@@ -123,14 +123,14 @@ class ListInvoices extends ListRecords
         }
 
         $this->showAllPeriods = false;
-        $this->resetPage();
+        $this->resetPeriodViewState();
     }
 
     public function updatedShowAllPeriods(): void
     {
         $this->authorizeInvoiceAccess();
 
-        $this->resetPage();
+        $this->resetPeriodViewState();
     }
 
     public function setAllPeriods(): void
@@ -138,7 +138,7 @@ class ListInvoices extends ListRecords
         $this->authorizeInvoiceAccess();
 
         $this->showAllPeriods = true;
-        $this->resetPage();
+        $this->resetPeriodViewState();
     }
 
     public function selectCurrentPeriod(): void
@@ -149,6 +149,13 @@ class ListInvoices extends ListRecords
         $this->summaryMonth = (int) $today->month;
         $this->summaryYear = (int) $today->year;
         $this->showAllPeriods = false;
+        $this->resetPeriodViewState();
+    }
+
+    private function resetPeriodViewState(): void
+    {
+        $this->showAllUpcomingEvents = false;
+        $this->selectedUpcomingEventKey = null;
         $this->resetPage();
     }
 
@@ -174,7 +181,8 @@ class ListInvoices extends ListRecords
     {
         $this->authorizeInvoiceAccess();
 
-        $detail = app(InvoiceSummaryService::class)->getUpcomingEventByKey($eventKey);
+        [$periodYear, $periodMonth] = $this->resolvedSummaryPeriod();
+        $detail = app(InvoiceSummaryService::class)->getPeriodEventByKey($eventKey, $periodYear, $periodMonth);
         if ($detail === null) {
             return;
         }
@@ -380,7 +388,6 @@ class ListInvoices extends ListRecords
     {
         $service = app(InvoiceSummaryService::class);
         $today = $service->today();
-        $endWindow = $today->copy()->addDays(InvoiceSummaryService::UPCOMING_DAYS);
 
         [$periodYear, $periodMonth] = $this->resolvedSummaryPeriod();
         $availableYears = $service->getAvailableInvoiceYears($today);
@@ -389,11 +396,16 @@ class ListInvoices extends ListRecords
             krsort($availableYears);
         }
 
-        $upcomingEvents = $service->getUpcomingEvents($today);
-        $filteredUpcomingEvents = match ($this->upcomingServiceFilter) {
+        $upcomingEvents = $service->getPeriodEvents($periodYear, $periodMonth, $today);
+        $hasNonExpressUpcoming = $upcomingEvents->whereNull('express_service_type')->isNotEmpty();
+        $effectiveServiceFilter = ($this->upcomingServiceFilter === 'non_express' && ! $hasNonExpressUpcoming)
+            ? 'all'
+            : $this->upcomingServiceFilter;
+
+        $filteredUpcomingEvents = match ($effectiveServiceFilter) {
             Schedule::EXPRESS_SELF_RUN,
             Schedule::EXPRESS_SEWA,
-            Schedule::EXPRESS_SHARING_PROFIT => $upcomingEvents->where('express_service_type', $this->upcomingServiceFilter)->values(),
+            Schedule::EXPRESS_SHARING_PROFIT => $upcomingEvents->where('express_service_type', $effectiveServiceFilter)->values(),
             'non_express' => $upcomingEvents->whereNull('express_service_type')->values(),
             default => $upcomingEvents,
         };
@@ -440,12 +452,12 @@ class ListInvoices extends ListRecords
         return [
             'upcomingEvents' => $upcomingEvents,
             'filteredUpcomingEvents' => $filteredUpcomingEvents,
-            'upcomingServiceFilter' => $this->upcomingServiceFilter,
-            'hasNonExpressUpcoming' => $upcomingEvents->whereNull('express_service_type')->isNotEmpty(),
+            'upcomingServiceFilter' => $effectiveServiceFilter,
+            'hasNonExpressUpcoming' => $hasNonExpressUpcoming,
             'upcomingPreviewLimit' => self::UPCOMING_PREVIEW_LIMIT,
             'showAllUpcomingEvents' => $this->showAllUpcomingEvents,
-            'upcomingWindowLabel' => InvoiceSummaryService::formatEventDateRange($today, $endWindow),
-            'upcomingCompactWindowLabel' => InvoiceSummaryService::formatCompactEventDateRange($today, $endWindow),
+            'upcomingWindowLabel' => $service->formatPeriodDateRange($periodYear, $periodMonth),
+            'upcomingCompactWindowLabel' => $service->formatCompactPeriodDateRange($periodYear, $periodMonth),
             'paymentSummaryCards' => $paymentSummaryCards,
             'monthOptions' => MonthHelper::getMonthOptions(),
             'availableYears' => $availableYears,

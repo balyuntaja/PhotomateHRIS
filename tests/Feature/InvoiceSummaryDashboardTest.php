@@ -60,7 +60,7 @@ class InvoiceSummaryDashboardTest extends TestCase
         $response->assertOk();
         $response->assertSeeInOrder([
             'Invoices',
-            'Event 30 Hari ke Depan',
+            'Event Periode Bulanan',
             'Muhammadiyah Musyda XXIV',
             'Belum Dibayar',
             'Sebagian Dibayar',
@@ -174,11 +174,96 @@ class InvoiceSummaryDashboardTest extends TestCase
         $this->assertNotContains($dibatalkan->id, $ids);
     }
 
-    public function test_empty_state_tampil_jika_tidak_ada_event_dalam_30_hari_ke_depan(): void
+    public function test_event_periode_bulanan_menggunakan_timezone_jakarta_dan_menangani_event_selesai_serta_multi_hari(): void
+    {
+        // 2026-10-09 18:30 UTC = 2026-10-10 01:30 WIB (Oktober 2026)
+        Carbon::setTestNow(Carbon::parse('2026-10-09 18:30:00', 'UTC'));
+
+        // Event awal bulan Oktober yang sudah selesai (8-9 Oktober 2026) -> tetap masuk periode Oktober 2026 dengan status "Selesai"
+        $selesaiAwalBulan = $this->makeInvoice([
+            'invoice_number' => 'INV-OCT-PAST',
+            'event_name' => 'Event Awal Oktober Selesai',
+            'event_date' => '2026-10-08',
+            'event_end_date' => '2026-10-09',
+        ]);
+
+        // Event akhir bulan September (29-30 September 2026) -> di luar Oktober 2026
+        $september = $this->makeInvoice([
+            'invoice_number' => 'INV-SEP-001',
+            'event_name' => 'Event Bulan Lalu',
+            'event_date' => '2026-09-29',
+            'event_end_date' => '2026-09-30',
+        ]);
+
+        // Multi-hari sedang berlangsung (9-11 Oktober 2026) -> tampil 1 kali
+        $sedangBerlangsung = $this->makeInvoice([
+            'invoice_number' => 'INV-OCT-NOW',
+            'event_name' => 'Expo Malang Raya',
+            'event_date' => '2026-10-09',
+            'event_end_date' => '2026-10-11',
+        ]);
+
+        // Akhir Oktober (29-31 Oktober 2026) -> tampil 1 kali
+        $akhirOktober = $this->makeInvoice([
+            'invoice_number' => 'INV-OCT-END',
+            'event_name' => 'Halloween Blockparty 2026',
+            'event_date' => '2026-10-29',
+            'event_end_date' => '2026-10-31',
+        ]);
+
+        // Awal November (2 November 2026) -> tidak masuk Oktober 2026, tapi masuk November 2026
+        $november = $this->makeInvoice([
+            'invoice_number' => 'INV-NOV-001',
+            'event_name' => 'Event November Awal',
+            'event_date' => '2026-11-02',
+            'event_end_date' => '2026-11-02',
+        ]);
+
+        // Dibatalkan di Oktober -> tidak ditampilkan
+        $dibatalkan = $this->makeInvoice([
+            'invoice_number' => 'INV-OCT-CAN',
+            'event_name' => 'Event Oktober Batal',
+            'event_date' => '2026-10-15',
+            'event_end_date' => '2026-10-15',
+            'status' => 'Dibatalkan',
+        ]);
+
+        $service = app(InvoiceSummaryService::class);
+        $octoberEvents = $service->getPeriodEvents(2026, 10);
+
+        $this->assertSame([
+            $selesaiAwalBulan->id,
+            $sedangBerlangsung->id,
+            $akhirOktober->id,
+        ], $octoberEvents->pluck('id')->all());
+
+        $this->assertSame('Selesai', $octoberEvents->firstWhere('id', $selesaiAwalBulan->id)['relative_day_label']);
+        $this->assertTrue($octoberEvents->firstWhere('id', $selesaiAwalBulan->id)['is_past']);
+        $this->assertSame('Sedang berlangsung', $octoberEvents->firstWhere('id', $sedangBerlangsung->id)['relative_day_label']);
+        $this->assertFalse($octoberEvents->firstWhere('id', $sedangBerlangsung->id)['is_past']);
+        $this->assertNotContains($september->id, $octoberEvents->pluck('id')->all());
+        $this->assertNotContains($november->id, $octoberEvents->pluck('id')->all());
+        $this->assertNotContains($dibatalkan->id, $octoberEvents->pluck('id')->all());
+
+        $novemberEvents = $service->getPeriodEvents(2026, 11);
+        $this->assertSame([$november->id], $novemberEvents->pluck('id')->all());
+
+        // Mode Semua Periode mengurutkan event mendatang/berlangsung terlebih dulu, lalu event lampau terbaru dulu
+        $allEvents = $service->getPeriodEvents(null, null);
+        $this->assertSame([
+            $sedangBerlangsung->id,
+            $akhirOktober->id,
+            $november->id,
+            $selesaiAwalBulan->id,
+            $september->id,
+        ], $allEvents->pluck('id')->all());
+    }
+
+    public function test_empty_state_tampil_jika_tidak_ada_event_dalam_periode_bulanan(): void
     {
         Carbon::setTestNow(Carbon::parse('2026-10-10 09:00:00', 'Asia/Jakarta'));
 
-        // Hanya ada invoice masa lalu dan > 30 hari ke depan
+        // Hanya ada invoice di luar periode Oktober 2026
         $this->makeInvoice([
             'event_name' => 'Wedding Masa Lalu',
             'event_date' => '2026-08-01',
@@ -195,8 +280,9 @@ class InvoiceSummaryDashboardTest extends TestCase
         $this->actingAs($this->makeSuperAdmin());
 
         Livewire::test(ListInvoices::class)
-            ->assertSee('Event 30 Hari ke Depan')
-            ->assertSee('Tidak ada event dalam 30 hari ke depan');
+            ->assertSee('Event Periode Bulanan')
+            ->assertSee('Tidak ada event pada periode Oktober 2026')
+            ->assertSee('1–31 Oktober 2026');
     }
 
     public function test_ringkasan_status_pembayaran_menghitung_seluruh_invoice_tanpa_draft_dan_dengan_satu_query_agregat(): void
@@ -499,7 +585,7 @@ class InvoiceSummaryDashboardTest extends TestCase
         $this->actingAs($this->makeSuperAdmin());
 
         $component = Livewire::test(ListInvoices::class)
-            ->assertSee('Event 30 Hari ke Depan')
+            ->assertSee('Event Periode Bulanan')
             ->assertSee('8 Event')
             ->assertSeeHtml('data-testid="upcoming-events-grid"')
             ->assertSeeHtml('data-testid="upcoming-service-filter"')

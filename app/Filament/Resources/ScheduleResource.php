@@ -63,7 +63,7 @@ class ScheduleResource extends Resource
                         return new HtmlString(
                             '<div class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-600/40 dark:bg-amber-950/40 dark:text-amber-200">'
                             . '<strong>Status Jadwal: ' . $label . '.</strong> '
-                            . 'Jadwal ini tidak tampil pada ketersediaan publik maupun Event 30 Hari ke Depan karena status invoice terkait sedang Draft, Dibatalkan, atau telah dihapus.'
+                            . 'Jadwal ini tidak tampil pada ketersediaan publik maupun daftar event di menu Invoices karena status invoice terkait sedang Draft, Dibatalkan, atau telah dihapus.'
                             . '</div>'
                         );
                     }),

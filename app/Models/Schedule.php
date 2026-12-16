@@ -127,7 +127,7 @@ class Schedule extends Model
     }
 
     /**
-     * Scope jadwal aktif untuk tampilan publik, chatbot, dan Event 30 Hari ke Depan.
+     * Scope jadwal aktif untuk tampilan publik, chatbot, dan daftar event pada menu Invoices.
      * Menjamin invoice Draft/Dibatalkan tidak pernah tampil meskipun sinkronisasi observer dilewati.
      */
     public function scopeActive(Builder $query): Builder
