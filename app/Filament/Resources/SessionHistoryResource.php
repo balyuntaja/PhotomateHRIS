@@ -307,6 +307,7 @@ class SessionHistoryResource extends Resource
                                 $payload['transaction_amounts'],
                                 $payload['cash_amount'],
                                 $payload['qris_amount'],
+                                $payload['deleted_transaction_ids'],
                             );
 
                             Notification::make()

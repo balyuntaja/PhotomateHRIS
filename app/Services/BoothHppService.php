@@ -406,7 +406,7 @@ class BoothHppService
             ];
 
             if ($hpp->isPosted()) {
-                $hpp->reconciliation_status = BoothSessionHpp::RECON_MISMATCH;
+                $hpp->reconciliation_status = BoothSessionHpp::RECON_UNBALANCED;
                 $hpp->save();
 
                 $this->logAudit(
@@ -416,7 +416,7 @@ class BoothHppService
                     "Koreksi audit pada rekap {$report->report_number} (sudah posted): Sesi {$oldSessions}->{$newSessions}, Lembar {$oldSheets}->{$newSheets}. Alasan: {$reason}",
                     $oldValues,
                     [
-                        'reconciliation_status' => BoothSessionHpp::RECON_MISMATCH,
+                        'reconciliation_status' => BoothSessionHpp::RECON_UNBALANCED,
                         'report_sessions' => $newSessions,
                         'report_sheets' => $newSheets,
                     ]

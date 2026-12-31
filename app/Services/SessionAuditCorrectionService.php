@@ -25,11 +25,13 @@ class SessionAuditCorrectionService
 
     /**
      * Koreksi audit Total Sesi, Total Lembar, dan detail transaksi
-     * (Newspaper Janus: harga otomatis dari lembar; Express Sharing Profit: lembar & nominal dapat diedit)
+     * (Newspaper Janus: harga otomatis dari lembar, izinkan 0 & hapus sesi;
+     * Express Sharing Profit: lembar & nominal dapat diedit)
      * oleh Admin atau Super Admin pada Riwayat Rekap Sesi.
      *
      * @param  array<int|string, mixed>  $transactionSheets  Map [session_transaction_id => new_sheets] atau list item repeater
      * @param  array<int|string, mixed>  $transactionAmounts  Map [session_transaction_id => new_amount] khusus Express Sharing Profit
+     * @param  array<int, int|string>  $deletedTransactionIds  Daftar ID session_transactions yang dihapus (khusus Newspaper Janus)
      *
      * @throws AuthorizationException
      * @throws ValidationException
@@ -44,11 +46,15 @@ class SessionAuditCorrectionService
         array $transactionAmounts = [],
         ?int $newCashAmount = null,
         ?int $newQrisAmount = null,
+        array $deletedTransactionIds = [],
     ): SessionReport {
         if ((! $actor->isAdminOrSuperAdmin() && ! $actor->can('correct_session_report_audit'))
             || Gate::forUser($actor)->denies('correctAuditTotals', $report)) {
             throw new AuthorizationException('Hanya Admin atau Super Admin yang memiliki hak akses untuk mengoreksi total sesi dan total lembar audit.');
         }
+
+        $isNewspaperJanus = $report->isNewspaperJanus() && ! $report->isExpressSharingProfit();
+        $minTxSheets = $isNewspaperJanus ? 0 : 1;
 
         $errors = [];
         if ($newTotalSessions < 0) {
@@ -63,8 +69,20 @@ class SessionAuditCorrectionService
             $errors['reason'] = 'Alasan koreksi wajib diisi.';
         }
 
-        $normalizedTxMap = $this->normalizeTransactionSheetMap($transactionSheets, $errors);
+        $normalizedTxMap = $this->normalizeTransactionSheetMap($transactionSheets, $errors, $minTxSheets);
         $normalizedAmountMap = $this->normalizeTransactionAmountMap($transactionAmounts, $errors);
+        $normalizedDeletedIds = $this->normalizeDeletedTransactionIds($deletedTransactionIds, $errors);
+
+        if ($normalizedDeletedIds !== [] && ! $isNewspaperJanus) {
+            $errors['transaction_corrections'] = 'Penghapusan transaksi pada Edit Koreksi Audit hanya tersedia untuk cabang Newspaper Janus.';
+        }
+
+        if ($normalizedDeletedIds !== []) {
+            $overlapIds = array_intersect($normalizedDeletedIds, array_keys($normalizedTxMap));
+            if ($overlapIds !== []) {
+                $errors['transaction_corrections'] = 'Transaksi yang dihapus tidak dapat sekaligus diubah jumlah lembarnya.';
+            }
+        }
 
         if ($newCashAmount !== null && $newCashAmount < 0) {
             $errors['new_cash_amount'] = 'Total Tunai setelah koreksi tidak boleh bernilai negatif.';
@@ -87,6 +105,7 @@ class SessionAuditCorrectionService
             $normalizedAmountMap,
             $newCashAmount,
             $newQrisAmount,
+            $normalizedDeletedIds,
         ): SessionReport {
             /** @var SessionReport $lockedReport */
             $lockedReport = SessionReport::query()
@@ -102,6 +121,7 @@ class SessionAuditCorrectionService
 
             $supportsTxPriceCorrection = $lockedReport->usesTransactionAuditPriceCorrection();
             $allowsCustomNominalEdit = $lockedReport->isExpressSharingProfit();
+            $isJanusReport = $lockedReport->isNewspaperJanus() && ! $allowsCustomNominalEdit;
             $transactionChanges = [];
             $financialUpdated = false;
             $effectiveNewTotalSessions = $newTotalSessions;
@@ -111,14 +131,20 @@ class SessionAuditCorrectionService
                 ? array_values(array_unique(array_merge(array_keys($normalizedTxMap), array_keys($normalizedAmountMap))))
                 : array_keys($normalizedTxMap);
 
-            if ($supportsTxPriceCorrection && $targetTxIds !== []) {
+            if ($normalizedDeletedIds !== [] && (! $supportsTxPriceCorrection || ! $isJanusReport)) {
+                throw ValidationException::withMessages([
+                    'transaction_corrections' => 'Penghapusan transaksi pada Edit Koreksi Audit hanya tersedia untuk cabang Newspaper Janus.',
+                ]);
+            }
+
+            if ($supportsTxPriceCorrection && ($targetTxIds !== [] || $normalizedDeletedIds !== [])) {
                 $orderedTransactions = $lockedReport->transactions->values();
                 $txNumberById = [];
                 foreach ($orderedTransactions as $index => $trxItem) {
                     $txNumberById[(int) $trxItem->id] = $index + 1;
                 }
 
-                foreach ($targetTxIds as $targetTxId) {
+                foreach (array_unique(array_merge($targetTxIds, $normalizedDeletedIds)) as $targetTxId) {
                     if (! isset($txNumberById[$targetTxId])) {
                         throw ValidationException::withMessages([
                             'transaction_corrections' => "Transaksi #{$targetTxId} tidak ditemukan pada rekap {$lockedReport->report_number}.",
@@ -126,11 +152,13 @@ class SessionAuditCorrectionService
                     }
                 }
 
-                // Perbarui HANYA transaksi yang lembar atau nominalnya dikoreksi.
-                // Transaksi lain dan metode pembayaran setiap transaksi tetap utuh.
+                // Perbarui atau hapus HANYA transaksi yang memang ditargetkan pada rekap ini.
+                // Transaksi lain dan metode pembayaran setiap transaksi yang tersisa tetap utuh.
                 foreach ($orderedTransactions as $trxItem) {
                     $trxId = (int) $trxItem->id;
-                    if (! in_array($trxId, $targetTxIds, true)) {
+                    $isDeleted = in_array($trxId, $normalizedDeletedIds, true);
+
+                    if (! $isDeleted && ! in_array($trxId, $targetTxIds, true)) {
                         continue;
                     }
 
@@ -143,12 +171,32 @@ class SessionAuditCorrectionService
                     $oldTrxSheets = (int) $lockedTrx->session_count;
                     $oldTrxAmount = (int) $lockedTrx->amount;
 
+                    if ($isDeleted) {
+                        $lockedTrx->delete();
+
+                        $transactionChanges[] = [
+                            'transaction_id' => $trxId,
+                            'transaction_number' => $txNumberById[$trxId],
+                            'payment_method' => (string) $lockedTrx->payment_method,
+                            'payment_method_label' => (string) $lockedTrx->payment_method_label,
+                            'action' => 'deleted',
+                            'old_sheets' => $oldTrxSheets,
+                            'new_sheets' => 0,
+                            'old_amount' => $oldTrxAmount,
+                            'new_amount' => 0,
+                        ];
+
+                        continue;
+                    }
+
                     $newTrxSheets = array_key_exists($trxId, $normalizedTxMap)
                         ? $normalizedTxMap[$trxId]
                         : $oldTrxSheets;
 
                     if ($allowsCustomNominalEdit && array_key_exists($trxId, $normalizedAmountMap)) {
                         $newTrxAmount = $normalizedAmountMap[$trxId];
+                    } elseif (! $allowsCustomNominalEdit && $newTrxSheets === 0) {
+                        $newTrxAmount = 0;
                     } elseif ($newTrxSheets !== $oldTrxSheets) {
                         $newTrxAmount = $this->pricingService->calculateSessionPrice($newTrxSheets, $lockedReport->report_date);
                     } else {
@@ -177,8 +225,8 @@ class SessionAuditCorrectionService
             }
 
             if ($supportsTxPriceCorrection && $transactionChanges !== []) {
-                // Hitung ulang seluruh ringkasan berdasarkan detail transaksi terbaru;
-                // pertahankan Total Sesi ($effectiveNewTotalSessions) kecuali memang dikoreksi terpisah.
+                // Hitung ulang seluruh ringkasan berdasarkan detail transaksi tersisa;
+                // jika ada sesi dihapus dan pemanggil tidak mengubah Total Sesi terpisah, selaraskan ke jumlah transaksi tersisa.
                 $freshTransactions = SessionTransaction::query()
                     ->where('session_report_id', $lockedReport->id)
                     ->orderBy('id')
@@ -206,6 +254,10 @@ class SessionAuditCorrectionService
                         $cashAmount += $amount;
                         $cashTrxCount++;
                     }
+                }
+
+                if ($normalizedDeletedIds !== [] && $newTotalSessions === $oldTotalSessions) {
+                    $effectiveNewTotalSessions = $freshTransactions->count();
                 }
 
                 $effectiveNewTotalSheets = $sumSheets;
@@ -342,7 +394,7 @@ class SessionAuditCorrectionService
      * @param  array<string, string>  $errors
      * @return array<int, int>
      */
-    protected function normalizeTransactionSheetMap(array $raw, array &$errors): array
+    protected function normalizeTransactionSheetMap(array $raw, array &$errors, int $minSheets = 1): array
     {
         if ($raw === []) {
             return [];
@@ -363,16 +415,54 @@ class SessionAuditCorrectionService
                 continue;
             }
 
-            if ($sheetsRaw === null || $sheetsRaw === '' || ! is_numeric($sheetsRaw) || (int) $sheetsRaw < 1) {
-                $errors['transaction_corrections'] = 'Jumlah lembar setiap transaksi minimal harus 1 lembar.';
+            $parsedSheets = $sheetsRaw !== null && $sheetsRaw !== '' && ! is_bool($sheetsRaw)
+                ? filter_var($sheetsRaw, FILTER_VALIDATE_INT)
+                : false;
+
+            if ($parsedSheets === false || $parsedSheets < $minSheets) {
+                $errors['transaction_corrections'] = $minSheets === 0
+                    ? 'Jumlah lembar setiap transaksi tidak boleh bernilai negatif (minimal 0 lembar).'
+                    : 'Jumlah lembar setiap transaksi minimal harus 1 lembar.';
 
                 continue;
             }
 
-            $map[$txId] = (int) $sheetsRaw;
+            $map[$txId] = (int) $parsedSheets;
         }
 
         return $map;
+    }
+
+    /**
+     * Normalisasi daftar ID transaksi yang akan dihapus dari rekap Newspaper Janus.
+     *
+     * @param  array<int, int|string>  $raw
+     * @param  array<string, string>  $errors
+     * @return array<int, int>
+     */
+    protected function normalizeDeletedTransactionIds(array $raw, array &$errors): array
+    {
+        if ($raw === []) {
+            return [];
+        }
+
+        $ids = [];
+
+        foreach ($raw as $value) {
+            $parsedId = ! is_bool($value) && ! is_array($value)
+                ? filter_var($value, FILTER_VALIDATE_INT)
+                : false;
+
+            if ($parsedId === false || $parsedId <= 0) {
+                $errors['transaction_corrections'] = 'ID transaksi yang akan dihapus tidak valid.';
+
+                continue;
+            }
+
+            $ids[] = (int) $parsedId;
+        }
+
+        return array_values(array_unique($ids));
     }
 
     /**

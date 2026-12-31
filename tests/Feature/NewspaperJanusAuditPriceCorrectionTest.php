@@ -915,6 +915,455 @@ class NewspaperJanusAuditPriceCorrectionTest extends TestCase
         $this->assertSame(0, AuditCorrectionModel::where('session_report_id', $janusReport->id)->count());
     }
 
+    public function test_newspaper_janus_allows_zero_sheets_with_zero_nominal_and_rejects_negative_sheets(): void
+    {
+        $this->travelTo('2026-11-28 16:30:00');
+
+        $report = $this->createApprovedJanusReport('SR-JANUS-ZERO-01', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000], // #1: 1 lbr -> akan dikoreksi ke 0 lbr (Rp 0)
+            ['method' => 'QRIS', 'amount' => 45000], // #2: 2 lbr (tetap)
+        ]);
+
+        // Rekap lain yang tidak terkait untuk memastikan perubahan hanya menyentuh rekap target
+        $otherReport = $this->createApprovedJanusReport('SR-JANUS-OTHER-01', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000],
+        ]);
+
+        $this->boothHppService->setStandardRate(BoothSessionHpp::BOOTH_JANUS, 2500, true, $this->superAdmin);
+        $this->boothHppService->syncApprovedRecaps(BoothSessionHpp::BOOTH_JANUS);
+        $hpp = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
+        $otherHpp = BoothSessionHpp::where('session_report_id', $otherReport->id)->firstOrFail();
+
+        // Awal: 3 lembar (report) + 1 lembar (otherReport) = 4 lembar -> stok 296
+        $this->assertSame(296, $this->branchStock($this->janusCabang));
+        $this->assertSame(2, FinancialTransaction::count());
+
+        $trx1 = $report->transactions()->orderBy('id')->firstOrFail();
+        $trx2 = $report->transactions()->orderBy('id')->skip(1)->firstOrFail();
+
+        $this->actingAs($this->admin);
+        $component = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
+            ->call('openEdit')
+            ->assertSet('isEditing', true);
+
+        $rows = $component->get('data.transaction_corrections');
+        $rowKeys = array_keys($rows);
+
+        // Nilai negatif tetap ditolak oleh validasi form
+        $component
+            ->set("data.transaction_corrections.{$rowKeys[0]}.new_sheets", -1)
+            ->set('data.reason', 'Tes nilai negatif')
+            ->call('save')
+            ->assertHasFormErrors(["transaction_corrections.{$rowKeys[0]}.new_sheets"])
+            ->assertSet('isEditing', true);
+
+        // Nilai negatif juga ditolak oleh service backend
+        try {
+            $this->auditService->correctTotals(
+                $report,
+                $this->admin,
+                2,
+                2,
+                'Negatif di service',
+                [$trx1->id => -2],
+            );
+            $this->fail('Seharusnya menolak jumlah lembar negatif.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertArrayHasKey('transaction_corrections', $e->errors());
+        }
+
+        // Input 0 pada Lembar Sesudah transaksi #1 -> nominal otomatis Rp 0
+        $component
+            ->set("data.transaction_corrections.{$rowKeys[0]}.new_sheets", 0)
+            ->assertSet("data.transaction_corrections.{$rowKeys[0]}.new_amount", 0)
+            ->assertSet("data.transaction_corrections.{$rowKeys[0]}.new_amount_display", 'Rp 0')
+            ->set('data.reason', 'Transaksi #1 tidak terjadi, dikoreksi menjadi 0 lembar')
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertSet('isEditing', false)
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $report->refresh();
+        $trx1->refresh();
+        $trx2->refresh();
+        $otherReport->refresh();
+
+        $this->assertSame(0, (int) $trx1->session_count);
+        $this->assertSame(0, (int) $trx1->amount);
+        $this->assertSame('CASH', $trx1->payment_method);
+        $this->assertSame(2, (int) $trx2->session_count);
+        $this->assertSame(45000, (int) $trx2->amount);
+
+        $this->assertSame(2, (int) $report->total_transactions);
+        $this->assertSame(2, (int) $report->total_sessions);
+        $this->assertSame(0, (int) $report->total_cash_amount);
+        $this->assertSame(0, (int) $report->total_cash_sessions);
+        $this->assertSame(45000, (int) $report->total_qris_amount);
+        $this->assertSame(2, (int) $report->total_qris_sessions);
+        $this->assertSame(45000, (int) $report->grand_total_amount);
+
+        // Keuangan: tetap 1 transaksi untuk $report senilai Rp 45.000 + $otherReport tidak tersentuh
+        $finTx = FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)
+            ->where('source_id', (string) $report->id)
+            ->sole();
+        $this->assertSame(45000, (int) $finTx->amount);
+        $this->assertSame(
+            30000,
+            (int) FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)
+                ->where('source_id', (string) $otherReport->id)
+                ->sole()
+                ->amount
+        );
+
+        // Inventory: kembali 1 lembar (296 -> 297), netto $report = 2 tanpa duplikasi
+        $this->assertSame(297, $this->branchStock($this->janusCabang));
+        $this->assertSame(2, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+        $this->assertSame(1, app(SessionReportInventoryService::class)->getNetDeductedSheets($otherReport));
+
+        // HPP Janus tersinkron
+        $hpp->refresh();
+        $otherHpp->refresh();
+        $this->assertSame(2, (int) $hpp->total_sheets);
+        $this->assertSame(45000.0, (float) $hpp->revenue);
+        $this->assertSame(5000.0, (float) $hpp->total_hpp);
+        $this->assertSame(1, (int) $otherHpp->total_sheets);
+        $this->assertSame(30000.0, (float) $otherHpp->revenue);
+
+        // Koreksi transaksi #2 juga menjadi 0 lembar -> total menjadi Rp 0 & 0 lembar
+        $this->auditService->correctTotals(
+            $report,
+            $this->admin,
+            2,
+            0,
+            'Transaksi #2 juga batal menjadi 0 lembar',
+            [$trx2->id => 0],
+        );
+
+        $report->refresh();
+        $this->assertSame(0, (int) $report->total_sessions);
+        $this->assertSame(0, (int) $report->grand_total_amount);
+        $this->assertSame(299, $this->branchStock($this->janusCabang));
+        $this->assertSame(0, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+
+        // Transaksi keuangan $report di-soft-delete saat nominal 0 agar laporan keuangan tetap Rp 0 (hanya $otherReport tersisa)
+        $this->assertNull(
+            FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)
+                ->where('source_id', (string) $report->id)
+                ->first()
+        );
+        $summary = app(KeuanganService::class)->summary(
+            Carbon::parse('2026-11-01'),
+            Carbon::parse('2026-11-30'),
+            accountId: $this->janusAccount->id
+        );
+        $this->assertSame(30000, (int) $summary['income']);
+
+        $hpp->refresh();
+        $this->assertSame(0, (int) $hpp->total_sheets);
+        $this->assertSame(0.0, (float) $hpp->revenue);
+        $this->assertSame(0.0, (float) $hpp->total_hpp);
+
+        // Kembalikan transaksi #1 dari 0 -> 3 lembar: aturan harga Janus (Rp 67.500), restore financial tx tanpa duplikasi, potong stok 3 lembar
+        $this->auditService->correctTotals(
+            $report,
+            $this->admin,
+            2,
+            3,
+            'Pulihkan transaksi #1 menjadi 3 lembar',
+            [$trx1->id => 3],
+        );
+
+        $report->refresh();
+        $trx1->refresh();
+        $this->assertSame(3, (int) $trx1->session_count);
+        $this->assertSame(67500, (int) $trx1->amount);
+        $this->assertSame(3, (int) $report->total_sessions);
+        $this->assertSame(67500, (int) $report->grand_total_amount);
+        $this->assertSame(1, FinancialTransaction::withTrashed()->where('source_id', (string) $report->id)->count());
+        $this->assertSame(
+            67500,
+            (int) FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)
+                ->where('source_id', (string) $report->id)
+                ->sole()
+                ->amount
+        );
+        $this->assertSame(296, $this->branchStock($this->janusCabang));
+        $this->assertSame(3, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+    }
+
+    public function test_newspaper_janus_delete_session_requires_confirmation_and_syncs_totals_finance_hpp_inventory_and_audit_trail(): void
+    {
+        $this->travelTo('2026-11-28 17:00:00');
+
+        $report = $this->createApprovedJanusReport('SR-JANUS-DEL-01', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000], // #1: 1 lbr
+            ['method' => 'CASH', 'amount' => 45000], // #2: 2 lbr (akan dihapus)
+            ['method' => 'QRIS', 'amount' => 30000], // #3: 1 lbr
+        ]);
+
+        $this->boothHppService->setStandardRate(BoothSessionHpp::BOOTH_JANUS, 2500, true, $this->superAdmin);
+        $this->boothHppService->syncApprovedRecaps(BoothSessionHpp::BOOTH_JANUS);
+        $hpp = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
+
+        $this->assertSame(296, $this->branchStock($this->janusCabang));
+        $this->assertSame(105000, (int) $report->grand_total_amount);
+
+        $txs = $report->transactions()->orderBy('id')->get();
+        $trx1 = $txs[0];
+        $trx2 = $txs[1];
+        $trx3 = $txs[2];
+
+        $this->actingAs($this->admin);
+        $component = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
+            ->call('openEdit')
+            ->assertSet('isEditing', true);
+
+        $rows = $component->get('data.transaction_corrections');
+        $keys = array_keys($rows);
+        $this->assertCount(3, $keys);
+
+        // Tombol hapus (trash) tampil pada setiap card transaksi dan menampilkan dialog konfirmasi saat diklik
+        $component
+            ->assertFormComponentActionVisible('transaction_corrections', 'delete', ['item' => $keys[1]])
+            ->mountFormComponentAction('transaction_corrections', 'delete', ['item' => $keys[1]])
+            ->assertFormComponentActionMounted('transaction_corrections', 'delete')
+            ->assertSee('Hapus Sesi Transaksi?')
+            ->assertSee('Transaksi #2')
+            ->assertSee('2 lembar')
+            ->assertSee('Rp 45.000')
+            ->assertSee('Ya, Hapus Sesi');
+
+        // Jika dialog konfirmasi dibatalkan, transaksi tetap ada dan database tidak berubah
+        $component->unmountFormComponentAction();
+        $this->assertCount(3, $component->get('data.transaction_corrections'));
+        $this->assertSame(3, (int) $component->get('data.new_total_sessions'));
+        $this->assertDatabaseHas('session_transactions', ['id' => $trx2->id]);
+
+        // Jika dikonfirmasi, transaksi #2 dihapus dari daftar koreksi & Total Sesi dihitung ulang menjadi 2,
+        // namun database tetap utuh sampai Simpan Koreksi ditekan
+        $component
+            ->mountFormComponentAction('transaction_corrections', 'delete', ['item' => $keys[1]])
+            ->callMountedFormComponentAction()
+            ->assertHasNoFormComponentActionErrors();
+
+        $remainingRows = $component->get('data.transaction_corrections');
+        $this->assertCount(2, $remainingRows);
+        $remainingIds = array_values(array_map(fn (array $r): int => (int) $r['session_transaction_id'], $remainingRows));
+        $this->assertSame([$trx1->id, $trx3->id], $remainingIds);
+        $this->assertSame(2, (int) $component->get('data.new_total_sessions'));
+        $this->assertDatabaseHas('session_transactions', ['id' => $trx2->id]);
+
+        // Jika Batal ditekan pada form edit, penghapusan tidak masuk ke database
+        $component->call('cancelEdit')->assertSet('isEditing', false);
+        $this->assertDatabaseHas('session_transactions', ['id' => $trx2->id]);
+        $this->assertSame(105000, (int) $report->fresh()->grand_total_amount);
+
+        // Buka kembali, konfirmasi hapus transaksi #2, lalu klik Simpan Koreksi
+        $component = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
+            ->call('openEdit');
+        $keys = array_keys($component->get('data.transaction_corrections'));
+
+        $component
+            ->mountFormComponentAction('transaction_corrections', 'delete', ['item' => $keys[1]])
+            ->callMountedFormComponentAction()
+            ->set('data.reason', 'Transaksi #2 terinput ganda dan tidak terjadi')
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertSet('isEditing', false)
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $report->refresh();
+        $this->assertDatabaseMissing('session_transactions', ['id' => $trx2->id]);
+        $this->assertDatabaseHas('session_transactions', ['id' => $trx1->id]);
+        $this->assertDatabaseHas('session_transactions', ['id' => $trx3->id]);
+
+        // Total Sesi, Total Lembar, Cash, QRIS, dan Grand Total sesuai 2 transaksi tersisa (#1 & #3)
+        $this->assertSame(2, (int) $report->total_transactions);
+        $this->assertSame(2, (int) $report->total_sessions);
+        $this->assertSame(1, (int) $report->total_cash_transactions);
+        $this->assertSame(1, (int) $report->total_cash_sessions);
+        $this->assertSame(30000, (int) $report->total_cash_amount);
+        $this->assertSame(1, (int) $report->total_qris_transactions);
+        $this->assertSame(1, (int) $report->total_qris_sessions);
+        $this->assertSame(30000, (int) $report->total_qris_amount);
+        $this->assertSame(60000, (int) $report->grand_total_amount);
+
+        // Keuangan tetap 1 transaksi tanpa duplikasi, nominal diperbarui 105.000 -> 60.000
+        $this->assertSame(1, FinancialTransaction::count());
+        $finTx = FinancialTransaction::firstOrFail();
+        $this->assertSame(60000, (int) $finTx->amount);
+
+        // Inventory kembali selisih 2 lembar (296 -> 298), net deducted = 2
+        $this->assertSame(298, $this->branchStock($this->janusCabang));
+        $this->assertSame(2, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+
+        // HPP Janus tersinkron
+        $hpp->refresh();
+        $this->assertSame(2, (int) $hpp->total_sessions);
+        $this->assertSame(2, (int) $hpp->total_sheets);
+        $this->assertSame(60000.0, (float) $hpp->revenue);
+        $this->assertSame(5000.0, (float) $hpp->total_hpp);
+
+        // Audit trail menyimpan informasi transaksi yang dihapus
+        $audit = AuditCorrectionModel::where('session_report_id', $report->id)->sole();
+        $this->assertSame(3, $audit->old_total_sessions);
+        $this->assertSame(2, $audit->new_total_sessions);
+        $this->assertSame(4, $audit->old_total_sheets);
+        $this->assertSame(2, $audit->new_total_sheets);
+        $this->assertSame(105000, $audit->old_grand_total_amount);
+        $this->assertSame(60000, $audit->new_grand_total_amount);
+        $this->assertCount(1, $audit->transaction_changes);
+        $this->assertSame('deleted', $audit->transaction_changes[0]['action']);
+        $this->assertSame(2, $audit->transaction_changes[0]['transaction_number']);
+        $this->assertSame(2, $audit->transaction_changes[0]['old_sheets']);
+        $this->assertSame(45000, $audit->transaction_changes[0]['old_amount']);
+
+        Livewire::test(ViewSessionReport::class, ['record' => $report->id])
+            ->assertSee('Detail Transaksi (2)')
+            ->assertSee('Dihapus')
+            ->assertSee('Rp 60.000');
+    }
+
+    public function test_newspaper_janus_delete_session_and_zero_via_history_table_action_and_delete_all_sessions(): void
+    {
+        $this->travelTo('2026-11-28 18:00:00');
+
+        // Rekap dengan 30 transaksi untuk menguji juga pembaruan bonus harian Janus saat 1 sesi dihapus
+        $txDefs = [];
+        for ($i = 0; $i < 29; $i++) {
+            $txDefs[] = ['method' => 'CASH', 'amount' => 30000];
+        }
+        $txDefs[] = ['method' => 'QRIS', 'amount' => 45000]; // #30: 2 lembar
+        $report = $this->createApprovedJanusReport('SR-JANUS-HIST-01', '2026-11-28', $txDefs);
+
+        $this->assertSame(50000, (int) $report->bonus_amount);
+        $this->assertSame(300 - 31, $this->branchStock($this->janusCabang));
+
+        $txs = $report->transactions()->orderBy('id')->get();
+        $trx1 = $txs[0];
+        $trx30 = $txs[29];
+
+        // Uji melalui action tabel Edit Koreksi Audit di ListSessionHistories:
+        // Hapus transaksi #30 (QRIS 2 lbr Rp 45.000) & ubah transaksi #1 menjadi 0 lbr (Rp 0)
+        $this->actingAs($this->superAdmin);
+        $historyTest = Livewire::test(ListSessionHistories::class)
+            ->mountTableAction('edit_koreksi_audit', $report);
+
+        $mountedRows = $historyTest->get('mountedTableActionsData.0.transaction_corrections');
+        $keys = array_keys($mountedRows);
+        $this->assertCount(30, $keys);
+
+        $historyTest
+            ->set("mountedTableActionsData.0.transaction_corrections.{$keys[0]}.new_sheets", 0)
+            ->assertSet("mountedTableActionsData.0.transaction_corrections.{$keys[0]}.new_amount", 0)
+            ->mountFormComponentAction('transaction_corrections', 'delete', ['item' => $keys[29]], formName: 'mountedTableActionForm')
+            ->callMountedFormComponentAction()
+            ->assertSet('mountedTableActionsData.0.new_total_sessions', 29)
+            ->set('mountedTableActionsData.0.reason', 'Hapus sesi #30 dan nolkan sesi #1 lewat Riwayat')
+            ->callMountedTableAction()
+            ->assertHasNoTableActionErrors()
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $report->refresh();
+        $trx1->refresh();
+        $this->assertDatabaseMissing('session_transactions', ['id' => $trx30->id]);
+        $this->assertSame(0, (int) $trx1->session_count);
+        $this->assertSame(0, (int) $trx1->amount);
+        $this->assertSame(29, (int) $report->total_transactions);
+        $this->assertSame(28, (int) $report->total_sessions);
+        $this->assertSame(28 * 30000, (int) $report->grand_total_amount);
+        $this->assertSame(0, (int) $report->bonus_amount); // turun di bawah target 30 sesi -> bonus jadi Rp 0
+        $this->assertSame(300 - 28, $this->branchStock($this->janusCabang));
+        $this->assertSame(28, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+        $this->assertSame(1, FinancialTransaction::count());
+        $this->assertSame(28 * 30000, (int) FinancialTransaction::firstOrFail()->amount);
+
+        // Uji hapus seluruh transaksi yang tersisa pada rekap lain
+        $smallReport = $this->createApprovedJanusReport('SR-JANUS-ALLDEL', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000],
+            ['method' => 'QRIS', 'amount' => 30000],
+        ]);
+        $this->boothHppService->setStandardRate(BoothSessionHpp::BOOTH_JANUS, 2500, true, $this->superAdmin);
+        $this->boothHppService->syncApprovedRecaps(BoothSessionHpp::BOOTH_JANUS);
+        $smallHpp = BoothSessionHpp::where('session_report_id', $smallReport->id)->firstOrFail();
+
+        $smallComponent = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $smallReport->id])
+            ->call('openEdit');
+
+        foreach (array_keys($smallComponent->get('data.transaction_corrections')) as $uuid) {
+            $smallComponent
+                ->mountFormComponentAction('transaction_corrections', 'delete', ['item' => $uuid])
+                ->callMountedFormComponentAction();
+        }
+
+        $smallComponent
+            ->assertSet('data.new_total_sessions', 0)
+            ->assertSee('0 sesi tersisa')
+            ->set('data.reason', 'Seluruh sesi pada rekap ini dibatalkan')
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $smallReport->refresh();
+        $smallHpp->refresh();
+        $this->assertSame(0, $smallReport->transactions()->count());
+        $this->assertSame(0, (int) $smallReport->total_transactions);
+        $this->assertSame(0, (int) $smallReport->total_sessions);
+        $this->assertSame(0, (int) $smallReport->grand_total_amount);
+        $this->assertNull(
+            FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)
+                ->where('source_id', (string) $smallReport->id)
+                ->first()
+        );
+        $this->assertSame(0, app(SessionReportInventoryService::class)->getNetDeductedSheets($smallReport));
+        $this->assertSame(300 - 28, $this->branchStock($this->janusCabang));
+        $this->assertSame(0, (int) $smallHpp->total_sessions);
+        $this->assertSame(0, (int) $smallHpp->total_sheets);
+        $this->assertSame(0.0, (float) $smallHpp->revenue);
+        $this->assertSame(0.0, (float) $smallHpp->total_hpp);
+    }
+
+    public function test_express_sharing_profit_keeps_existing_rules_min_1_and_no_delete_button(): void
+    {
+        $this->travelTo('2026-11-28 19:00:00');
+
+        $sharingReport = $this->createApprovedReportForBranch($this->expressSharingProfit, 'SR-SHR-KEEP-01', '2026-11-28', [
+            ['method' => 'CASH', 'amount' => 30000],
+            ['method' => 'QRIS', 'amount' => 30000],
+        ]);
+        $tx = $sharingReport->transactions()->orderBy('id')->firstOrFail();
+
+        $this->actingAs($this->admin);
+        $component = Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $sharingReport->id])
+            ->call('openEdit');
+
+        $keys = array_keys($component->get('data.transaction_corrections'));
+
+        // Tombol hapus sesi TIDAK tersedia pada cabang selain Newspaper Janus
+        $component->assertFormComponentActionHidden('transaction_corrections', 'delete', ['item' => $keys[0]]);
+
+        // Input 0 tetap ditolak pada Express Sharing Profit
+        $component
+            ->set("data.transaction_corrections.{$keys[0]}.new_sheets", 0)
+            ->set('data.reason', 'Mencoba 0 lembar di Sharing Profit')
+            ->call('save')
+            ->assertHasFormErrors(["transaction_corrections.{$keys[0]}.new_sheets"]);
+
+        // Service backend juga tetap menolak 0 lembar dan penghapusan transaksi untuk cabang selain Newspaper Janus
+        try {
+            $this->auditService->correctTotals($sharingReport, $this->admin, 2, 1, 'Coba 0 di service', [$tx->id => 0]);
+            $this->fail('Seharusnya Express Sharing Profit tetap menolak 0 lembar.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertArrayHasKey('transaction_corrections', $e->errors());
+        }
+
+        try {
+            $this->auditService->correctTotals($sharingReport, $this->admin, 1, 1, 'Coba hapus di service', [], [], null, null, [$tx->id]);
+            $this->fail('Seharusnya Express Sharing Profit menolak penghapusan transaksi.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            $this->assertArrayHasKey('transaction_corrections', $e->errors());
+        }
+    }
+
     protected function makeBranch(string $id, string $name): Cabang
     {
         return Cabang::create([

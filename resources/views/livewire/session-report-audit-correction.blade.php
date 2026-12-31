@@ -101,11 +101,22 @@
                                                     <span class="font-semibold text-gray-800 dark:text-gray-200">
                                                         Transaksi #{{ $chg['transaction_number'] ?? $chg['transaction_id'] }} ({{ $chg['payment_method_label'] ?? $chg['payment_method'] }}):
                                                     </span>
-                                                    <span>
-                                                        {{ number_format((int) ($chg['old_sheets'] ?? 0)) }} &rarr; {{ number_format((int) ($chg['new_sheets'] ?? 0)) }} lbr
-                                                        · {{ \App\Utils\RupiahHelper::format((int) ($chg['old_amount'] ?? 0)) }}
-                                                        &rarr; <strong class="text-emerald-700 dark:text-emerald-300">{{ \App\Utils\RupiahHelper::format((int) ($chg['new_amount'] ?? 0)) }}</strong>
-                                                    </span>
+                                                    @if (($chg['action'] ?? null) === 'deleted')
+                                                        <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300">
+                                                            Dihapus
+                                                        </span>
+                                                        <span>
+                                                            {{ number_format((int) ($chg['old_sheets'] ?? 0)) }} lbr
+                                                            · {{ \App\Utils\RupiahHelper::format((int) ($chg['old_amount'] ?? 0)) }}
+                                                            &rarr; <strong class="text-rose-600 dark:text-rose-400">Dihapus (0 lbr · Rp 0)</strong>
+                                                        </span>
+                                                    @else
+                                                        <span>
+                                                            {{ number_format((int) ($chg['old_sheets'] ?? 0)) }} &rarr; {{ number_format((int) ($chg['new_sheets'] ?? 0)) }} lbr
+                                                            · {{ \App\Utils\RupiahHelper::format((int) ($chg['old_amount'] ?? 0)) }}
+                                                            &rarr; <strong class="text-emerald-700 dark:text-emerald-300">{{ \App\Utils\RupiahHelper::format((int) ($chg['new_amount'] ?? 0)) }}</strong>
+                                                        </span>
+                                                    @endif
                                                 </div>
                                             @endforeach
                                         @endif
@@ -135,5 +146,9 @@
                 </p>
             @endif
         </div>
+    @endif
+
+    @if ($canCorrect)
+        <x-filament-actions::modals />
     @endif
 </div>

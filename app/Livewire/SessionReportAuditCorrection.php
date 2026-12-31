@@ -63,6 +63,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
     {
         $usesTransactionPricing = static::usesTransactionPriceCorrection($report);
         $isExpressSharingProfit = $report !== null && $report->isExpressSharingProfit();
+        $isNewspaperJanus = $report !== null && $report->isNewspaperJanus() && ! $isExpressSharingProfit;
         $isSummaryOnlyExpressSharing = $isExpressSharingProfit && ! $usesTransactionPricing;
         $branchLabel = $isExpressSharingProfit ? 'Express Sharing Profit' : 'Newspaper Janus';
 
@@ -111,13 +112,15 @@ class SessionReportAuditCorrection extends Component implements HasForms
                     . '<strong>Mode Koreksi Express Sharing Profit:</strong> Anda dapat mengubah <strong>Lembar Sesudah</strong> maupun <strong>Nominal Sesudah</strong> pada setiap transaksi secara langsung. Jika jumlah lembar diubah, nominal estimasi akan diisi otomatis sesuai aturan harga reguler dan tetap dapat disesuaikan secara manual. Total Sesi tidak ikut berubah kecuali dikoreksi pada kolom Total Sesi di bawah.'
                     . '</div>'
                 : '<div class="rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200">'
-                    . '<strong>Aturan Harga Newspaper Janus Aktif:</strong> Nominal setiap transaksi dihitung otomatis berdasarkan jumlah lembar sesudah koreksi sesuai aturan harga reguler (1 lembar = Rp 30.000, 2 lembar = Rp 45.000, 3 lembar = Rp 67.500, +Rp 22.500 per lembar berikutnya). Total Sesi tidak ikut berubah kecuali dikoreksi pada kolom Total Sesi di bawah.'
+                    . '<strong>Aturan Harga Newspaper Janus Aktif:</strong> Nominal setiap transaksi dihitung otomatis berdasarkan jumlah lembar sesudah koreksi sesuai aturan harga reguler (0 lembar = Rp 0, 1 lembar = Rp 30.000, 2 lembar = Rp 45.000, 3 lembar = Rp 67.500, +Rp 22.500 per lembar berikutnya). Anda dapat menghapus sesi yang tidak valid dengan tombol hapus (ikon tempat sampah); Total Sesi dan Total Lembar akan dihitung ulang berdasarkan transaksi yang tersisa.'
                     . '</div>';
 
             $schema[] = Forms\Components\Placeholder::make('janus_pricing_notice')
                 ->hiddenLabel()
                 ->content(new HtmlString($noticeHtml))
                 ->columnSpanFull();
+
+            $minSheets = $isNewspaperJanus ? 0 : 1;
 
             $repeaterSchema = [
                 Forms\Components\Hidden::make('session_transaction_id'),
@@ -158,9 +161,9 @@ class SessionReportAuditCorrection extends Component implements HasForms
                     ->label('Lembar Sesudah')
                     ->numeric()
                     ->integer()
-                    ->minValue(1)
+                    ->minValue($minSheets)
                     ->required()
-                    ->rules(['required', 'integer', 'min:1'])
+                    ->rules(['required', 'integer', "min:{$minSheets}"])
                     ->live()
                     ->afterStateUpdated(function ($state, Set $set) use ($report, $isExpressSharingProfit): void {
                         $sheets = is_numeric($state) ? (int) $state : 0;
@@ -190,15 +193,82 @@ class SessionReportAuditCorrection extends Component implements HasForms
                         ->columnSpan(['default' => 6, 'md' => 2]),
             ]);
 
-            $schema[] = Forms\Components\Repeater::make('transaction_corrections')
+            $repeater = Forms\Components\Repeater::make('transaction_corrections')
                 ->label("Detail Transaksi {$branchLabel} (Koreksi per Transaksi)")
                 ->addable(false)
-                ->deletable(false)
+                ->deletable($isNewspaperJanus)
                 ->reorderable(false)
                 ->columns(12)
                 ->schema($repeaterSchema)
                 ->live()
                 ->columnSpanFull();
+
+            if ($isNewspaperJanus) {
+                $repeater
+                    ->minItems(0)
+                    ->itemLabel(function (array $state): ?string {
+                        $txNumber = (string) ($state['tx_number'] ?? '');
+                        $method = (string) ($state['payment_method_label'] ?? '');
+                        if ($txNumber === '' && $method === '') {
+                            return null;
+                        }
+
+                        return trim("Transaksi {$txNumber} · {$method}", ' ·');
+                    })
+                    ->deleteAction(function (Forms\Components\Actions\Action $action) use ($report): Forms\Components\Actions\Action {
+                        return $action
+                            ->label('Hapus Sesi')
+                            ->tooltip('Hapus Sesi')
+                            ->icon('heroicon-m-trash')
+                            ->color('danger')
+                            ->requiresConfirmation()
+                            ->modalHeading('Hapus Sesi Transaksi?')
+                            ->modalDescription(function (array $arguments, Forms\Components\Repeater $component) use ($report): string {
+                                $items = $component->getState() ?? [];
+                                $item = $items[$arguments['item']] ?? [];
+                                $txNumber = (string) ($item['tx_number'] ?? '');
+                                $method = (string) ($item['payment_method_label'] ?? '');
+                                $resolved = static::resolvePreviewRow(
+                                    $item,
+                                    $report,
+                                    false,
+                                    app(PricingService::class),
+                                );
+
+                                return sprintf(
+                                    'Apakah Anda yakin ingin menghapus Transaksi %s (%s · %d lembar · %s) dari daftar koreksi? Total Sesi, Total Lembar, dan nominal akan dihitung ulang berdasarkan transaksi yang tersisa setelah Anda menekan Simpan Koreksi.',
+                                    $txNumber,
+                                    $method,
+                                    $resolved['sheets'],
+                                    RupiahHelper::format($resolved['amount']),
+                                );
+                            })
+                            ->modalSubmitActionLabel('Ya, Hapus Sesi')
+                            ->modalCancelActionLabel('Batal')
+                            ->action(function (array $arguments, Forms\Components\Repeater $component, Set $set): void {
+                                $items = $component->getState() ?? [];
+                                unset($items[$arguments['item']]);
+
+                                $component->state($items);
+                                $set('new_total_sessions', count($items));
+                                $component->callAfterStateUpdated();
+                            });
+                    });
+            }
+
+            $schema[] = $repeater;
+
+            if ($isNewspaperJanus) {
+                $schema[] = Forms\Components\Placeholder::make('janus_empty_transactions_notice')
+                    ->hiddenLabel()
+                    ->visible(fn (Get $get): bool => count(is_array($get('transaction_corrections')) ? $get('transaction_corrections') : []) === 0)
+                    ->content(new HtmlString(
+                        '<div class="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">'
+                        . 'Semua transaksi pada daftar koreksi telah dihapus (<strong>0 sesi tersisa</strong>). Tekan <strong>Simpan Koreksi</strong> untuk menerapkan perubahan ke rekap, atau <strong>Batal</strong> untuk membatalkan.'
+                        . '</div>'
+                    ))
+                    ->columnSpanFull();
+            }
 
             $schema[] = Forms\Components\Placeholder::make('janus_summary_preview')
                 ->label('Ringkasan Perubahan (Sebelum vs Sesudah)')
@@ -218,19 +288,9 @@ class SessionReportAuditCorrection extends Component implements HasForms
                     $newQris = 0;
 
                     foreach ($rows as $row) {
-                        $oldRowSheets = (int) ($row['old_sheets'] ?? 0);
-                        $oldRowAmount = (int) ($row['old_amount'] ?? 0);
-                        $rowSheets = is_numeric($row['new_sheets'] ?? null) ? max(0, (int) $row['new_sheets']) : $oldRowSheets;
-
-                        if ($isExpressSharingProfit) {
-                            $rowAmount = max(0, static::parseNominalInput($row['new_amount'] ?? $oldRowAmount));
-                        } elseif ($rowSheets === $oldRowSheets) {
-                            $rowAmount = $oldRowAmount;
-                        } elseif ($rowSheets >= 1) {
-                            $rowAmount = $pricingService->calculateSessionPrice($rowSheets, $report?->report_date);
-                        } else {
-                            $rowAmount = 0;
-                        }
+                        $resolved = static::resolvePreviewRow($row, $report, $isExpressSharingProfit, $pricingService);
+                        $rowSheets = $resolved['sheets'];
+                        $rowAmount = $resolved['amount'];
 
                         $newSheets += $rowSheets;
                         if (strtoupper((string) ($row['payment_method'] ?? '')) === 'QRIS') {
@@ -412,6 +472,38 @@ class SessionReportAuditCorrection extends Component implements HasForms
         return $state;
     }
 
+    /**
+     * Hitung lembar & nominal pratinjau untuk satu baris transaksi di form koreksi audit.
+     *
+     * @param  array<string, mixed>  $row
+     * @return array{sheets: int, amount: int}
+     */
+    protected static function resolvePreviewRow(
+        array $row,
+        ?SessionReport $report,
+        bool $isExpressSharingProfit,
+        PricingService $pricingService,
+    ): array {
+        $oldSheets = (int) ($row['old_sheets'] ?? 0);
+        $oldAmount = (int) ($row['old_amount'] ?? 0);
+        $sheets = is_numeric($row['new_sheets'] ?? null) ? max(0, (int) $row['new_sheets']) : $oldSheets;
+
+        if ($isExpressSharingProfit) {
+            $amount = max(0, static::parseNominalInput($row['new_amount'] ?? $oldAmount));
+        } elseif ($sheets === 0) {
+            $amount = 0;
+        } elseif ($sheets === $oldSheets) {
+            $amount = $oldAmount;
+        } else {
+            $amount = $pricingService->calculateSessionPrice($sheets, $report?->report_date);
+        }
+
+        return [
+            'sheets' => $sheets,
+            'amount' => $amount,
+        ];
+    }
+
     public static function nonNegativeRupiahRule(): \Closure
     {
         return static function (string $attribute, mixed $value, \Closure $fail): void {
@@ -459,7 +551,8 @@ class SessionReportAuditCorrection extends Component implements HasForms
     }
 
     /**
-     * Ekstrak map [session_transaction_id => new_sheets/new_amount], total lembar, dan nominal ringkasan dari form state.
+     * Ekstrak map [session_transaction_id => new_sheets/new_amount], total lembar,
+     * nominal ringkasan, dan daftar ID transaksi yang dihapus dari form state.
      *
      * @param  array<string, mixed>  $data
      * @return array{
@@ -467,23 +560,28 @@ class SessionReportAuditCorrection extends Component implements HasForms
      *     transaction_sheets: array<int, int>,
      *     transaction_amounts: array<int, int>,
      *     cash_amount: ?int,
-     *     qris_amount: ?int
+     *     qris_amount: ?int,
+     *     deleted_transaction_ids: array<int, int>
      * }
      */
     public static function extractSubmissionPayload(?SessionReport $report, array $data): array
     {
         $transactionSheets = [];
         $transactionAmounts = [];
+        $deletedTransactionIds = [];
         $rows = is_array($data['transaction_corrections'] ?? null) ? $data['transaction_corrections'] : [];
+        $hasTxCorrectionsKey = array_key_exists('transaction_corrections', $data);
 
-        if (static::usesTransactionPriceCorrection($report) && $rows !== []) {
+        if (static::usesTransactionPriceCorrection($report) && ($rows !== [] || $hasTxCorrectionsKey)) {
             $sumSheets = 0;
             $isExpressSharingProfit = $report !== null && $report->isExpressSharingProfit();
+            $remainingTxIds = [];
 
             foreach ($rows as $row) {
                 $txId = (int) ($row['session_transaction_id'] ?? 0);
                 $sheets = (int) ($row['new_sheets'] ?? 0);
                 if ($txId > 0) {
+                    $remainingTxIds[] = $txId;
                     $transactionSheets[$txId] = $sheets;
                     if ($isExpressSharingProfit && array_key_exists('new_amount', $row) && $row['new_amount'] !== null && $row['new_amount'] !== '') {
                         $transactionAmounts[$txId] = static::parseNominalInput($row['new_amount']);
@@ -492,12 +590,21 @@ class SessionReportAuditCorrection extends Component implements HasForms
                 $sumSheets += max(0, $sheets);
             }
 
+            if (! $isExpressSharingProfit && $report !== null && $hasTxCorrectionsKey) {
+                $existingTxIds = $report->transactions()
+                    ->pluck('id')
+                    ->map(fn ($id): int => (int) $id)
+                    ->all();
+                $deletedTransactionIds = array_values(array_diff($existingTxIds, $remainingTxIds));
+            }
+
             return [
                 'sheets' => $sumSheets,
                 'transaction_sheets' => $transactionSheets,
                 'transaction_amounts' => $transactionAmounts,
                 'cash_amount' => null,
                 'qris_amount' => null,
+                'deleted_transaction_ids' => $deletedTransactionIds,
             ];
         }
 
@@ -518,6 +625,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
             'transaction_amounts' => [],
             'cash_amount' => $cashAmount,
             'qris_amount' => $qrisAmount,
+            'deleted_transaction_ids' => [],
         ];
     }
 
@@ -574,6 +682,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
                 $payload['transaction_amounts'],
                 $payload['cash_amount'],
                 $payload['qris_amount'],
+                $payload['deleted_transaction_ids'],
             );
 
             $this->isEditing = false;
