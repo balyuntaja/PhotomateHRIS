@@ -169,7 +169,7 @@
             <div class="flex items-center justify-between flex-wrap gap-2">
                 <div class="flex items-center gap-2">
                     <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-emerald-600 text-white font-bold text-xs">✓</span>
-                    <span class="font-bold text-sm text-emerald-800 dark:text-emerald-200">TARGET HARIAN TERCAPAI (≥ 30 SESI)</span>
+                    <span class="font-bold text-sm text-emerald-800 dark:text-emerald-200">TARGET BONUS TERCAPAI (&gt; 30 SESI)</span>
                 </div>
                 <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200 border border-emerald-300">
                     Bonus Aktif Rp 50.000
@@ -178,9 +178,9 @@
 
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-emerald-200 dark:border-emerald-800/60 text-xs">
                 <div class="p-2.5 bg-white/70 dark:bg-gray-900/50 rounded-lg border border-emerald-200 dark:border-emerald-800/40">
-                    <span class="text-gray-500 block">Total Sesi Hari Ini:</span>
-                    <span class="text-base font-bold text-gray-900 dark:text-gray-100">{{ $bonusDetails['day_total_sessions'] }} Sesi</span>
-                    <span class="text-[10px] text-emerald-600 block">(Target: ≥ 30 sesi)</span>
+                    <span class="text-gray-500 block">Total Sesi Rekap:</span>
+                    <span class="text-base font-bold text-gray-900 dark:text-gray-100">{{ $bonusDetails['total_sessions'] }} Sesi</span>
+                    <span class="text-[10px] text-emerald-600 block">(Syarat: &gt; 30 sesi)</span>
                 </div>
                 <div class="p-2.5 bg-white/70 dark:bg-gray-900/50 rounded-lg border border-emerald-200 dark:border-emerald-800/40">
                     <span class="text-gray-500 block">Total Bonus Cabang:</span>
@@ -235,7 +235,7 @@
             <div class="flex items-center justify-between flex-wrap gap-2">
                 <div class="flex items-center gap-2">
                     <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300 font-bold text-xs">i</span>
-                    <span class="font-bold text-sm text-gray-800 dark:text-gray-200">Target Bonus Harian Belum Tercapai (&lt; 30 Sesi)</span>
+                    <span class="font-bold text-sm text-gray-800 dark:text-gray-200">Target Bonus Belum Tercapai (≤ 30 Sesi)</span>
                 </div>
                 <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-600">
                     Bonus: Rp 0
@@ -244,14 +244,14 @@
 
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-gray-200 dark:border-gray-700 text-xs">
                 <div class="p-2.5 bg-white/70 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
-                    <span class="text-gray-500 block">Total Sesi Hari Ini:</span>
-                    <span class="text-base font-bold text-gray-900 dark:text-gray-100">{{ $bonusDetails['day_total_sessions'] }} Sesi</span>
-                    <span class="text-[10px] text-gray-400 block">(Target: ≥ 30 sesi)</span>
+                    <span class="text-gray-500 block">Total Sesi Rekap:</span>
+                    <span class="text-base font-bold text-gray-900 dark:text-gray-100">{{ $bonusDetails['total_sessions'] }} Sesi</span>
+                    <span class="text-[10px] text-gray-400 block">(Syarat: &gt; 30 sesi)</span>
                 </div>
                 <div class="p-2.5 bg-white/70 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
                     <span class="text-gray-500 block">Kekurangan Target:</span>
                     <span class="text-base font-bold text-gray-700 dark:text-gray-300">{{ $bonusDetails['remaining_sessions'] }} Sesi</span>
-                    <span class="text-[10px] text-gray-400 block">Untuk mencapai 30 sesi</span>
+                    <span class="text-[10px] text-gray-400 block">Untuk melebihi 30 sesi (min. 31)</span>
                 </div>
                 <div class="p-2.5 bg-white/70 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
                     <span class="text-gray-500 block">Total Bonus Cabang:</span>
@@ -265,32 +265,15 @@
             <div class="flex items-center justify-between flex-wrap gap-2">
                 <div class="flex items-center gap-1.5 font-bold text-amber-800 dark:text-amber-200">
                     <span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-400 text-amber-900 font-bold text-xs">!</span>
-                    <span>BELUM MENCAPAI TARGET BONUS ({{ $bonusDetails['day_total_sessions'] }} / 30 SESI)</span>
+                    <span>BELUM MENCAPAI TARGET BONUS ({{ $bonusDetails['total_sessions'] }} SESI &middot; SYARAT &gt; 30 SESI)</span>
                 </div>
                 <span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
                     Bonus: Rp 0
                 </span>
             </div>
             <p class="text-amber-700 dark:text-amber-300">
-                Target 30 sesi belum terpenuhi (kurang <strong>{{ $bonusDetails['remaining_sessions'] }} sesi lagi</strong>). Bonus total Rp 50.000 hanya aktif apabila sesi pada hari tersebut mencapai minimal 30 sesi.
+                Target lebih dari 30 sesi belum terpenuhi (kurang <strong>{{ $bonusDetails['remaining_sessions'] }} sesi lagi</strong>). Bonus total Rp 50.000 hanya aktif apabila total sesi pada rekap ini lebih dari 30 sesi (minimal 31 sesi).
             </p>
-        </div>
-        @endif
-
-        @if(($bonusDetails['day_report_count'] ?? 0) > 1)
-        <div class="mt-2 p-3 rounded-lg bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700">
-            <span class="text-[11px] font-semibold text-gray-600 dark:text-gray-300 block mb-1.5">
-                Rekap yang dihitung pada {{ $report->report_date?->translatedFormat('d F Y') }} ({{ $bonusDetails['day_total_sessions'] }} sesi):
-            </span>
-            <ul class="space-y-0.5">
-                @foreach($bonusDetails['day_reports'] as $dayReport)
-                <li class="text-[11px] text-gray-600 dark:text-gray-400 flex justify-between gap-3">
-                    <span class="font-mono">{{ $dayReport['report_number'] }}</span>
-                    <span>{{ $dayReport['sessions'] }} sesi{{ $dayReport['is_current'] ? ' · rekap ini' : '' }}</span>
-                </li>
-                @endforeach
-            </ul>
-            <span class="text-[10px] text-gray-400 dark:text-gray-500 block mt-1.5">Hanya rekap berstatus APPROVED yang dihitung ke target harian.</span>
         </div>
         @endif
     </div>

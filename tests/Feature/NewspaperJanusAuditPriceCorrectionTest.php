@@ -1228,55 +1228,55 @@ class NewspaperJanusAuditPriceCorrectionTest extends TestCase
     {
         $this->travelTo('2026-11-28 18:00:00');
 
-        // Rekap dengan 30 transaksi untuk menguji juga pembaruan bonus harian Janus saat 1 sesi dihapus
+        // Rekap dengan 31 transaksi (> 30 sesi) untuk menguji juga pembaruan bonus Janus saat 1 sesi dihapus (turun ke 30 sesi -> Rp 0)
         $txDefs = [];
-        for ($i = 0; $i < 29; $i++) {
+        for ($i = 0; $i < 30; $i++) {
             $txDefs[] = ['method' => 'CASH', 'amount' => 30000];
         }
-        $txDefs[] = ['method' => 'QRIS', 'amount' => 45000]; // #30: 2 lembar
+        $txDefs[] = ['method' => 'QRIS', 'amount' => 45000]; // #31: 2 lembar
         $report = $this->createApprovedJanusReport('SR-JANUS-HIST-01', '2026-11-28', $txDefs);
 
         $this->assertSame(50000, (int) $report->bonus_amount);
-        $this->assertSame(300 - 31, $this->branchStock($this->janusCabang));
+        $this->assertSame(300 - 32, $this->branchStock($this->janusCabang));
 
         $txs = $report->transactions()->orderBy('id')->get();
         $trx1 = $txs[0];
-        $trx30 = $txs[29];
+        $trx31 = $txs[30];
 
         // Uji melalui action tabel Edit Koreksi Audit di ListSessionHistories:
-        // Hapus transaksi #30 (QRIS 2 lbr Rp 45.000) & ubah transaksi #1 menjadi 0 lbr (Rp 0)
+        // Hapus transaksi #31 (QRIS 2 lbr Rp 45.000) & ubah transaksi #1 menjadi 0 lbr (Rp 0)
         $this->actingAs($this->superAdmin);
         $historyTest = Livewire::test(ListSessionHistories::class)
             ->mountTableAction('edit_koreksi_audit', $report);
 
         $mountedRows = $historyTest->get('mountedTableActionsData.0.transaction_corrections');
         $keys = array_keys($mountedRows);
-        $this->assertCount(30, $keys);
+        $this->assertCount(31, $keys);
 
         $historyTest
             ->set("mountedTableActionsData.0.transaction_corrections.{$keys[0]}.new_sheets", 0)
             ->assertSet("mountedTableActionsData.0.transaction_corrections.{$keys[0]}.new_amount", 0)
-            ->mountFormComponentAction('transaction_corrections', 'delete', ['item' => $keys[29]], formName: 'mountedTableActionForm')
+            ->mountFormComponentAction('transaction_corrections', 'delete', ['item' => $keys[30]], formName: 'mountedTableActionForm')
             ->callMountedFormComponentAction()
-            ->assertSet('mountedTableActionsData.0.new_total_sessions', 29)
-            ->set('mountedTableActionsData.0.reason', 'Hapus sesi #30 dan nolkan sesi #1 lewat Riwayat')
+            ->assertSet('mountedTableActionsData.0.new_total_sessions', 30)
+            ->set('mountedTableActionsData.0.reason', 'Hapus sesi #31 dan nolkan sesi #1 lewat Riwayat')
             ->callMountedTableAction()
             ->assertHasNoTableActionErrors()
             ->assertNotified('Koreksi audit berhasil disimpan.');
 
         $report->refresh();
         $trx1->refresh();
-        $this->assertDatabaseMissing('session_transactions', ['id' => $trx30->id]);
+        $this->assertDatabaseMissing('session_transactions', ['id' => $trx31->id]);
         $this->assertSame(0, (int) $trx1->session_count);
         $this->assertSame(0, (int) $trx1->amount);
-        $this->assertSame(29, (int) $report->total_transactions);
-        $this->assertSame(28, (int) $report->total_sessions);
-        $this->assertSame(28 * 30000, (int) $report->grand_total_amount);
-        $this->assertSame(0, (int) $report->bonus_amount); // turun di bawah target 30 sesi -> bonus jadi Rp 0
-        $this->assertSame(300 - 28, $this->branchStock($this->janusCabang));
-        $this->assertSame(28, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+        $this->assertSame(30, (int) $report->total_transactions);
+        $this->assertSame(29, (int) $report->total_sessions);
+        $this->assertSame(29 * 30000, (int) $report->grand_total_amount);
+        $this->assertSame(0, (int) $report->bonus_amount); // turun ke 30 sesi (<= 30) -> bonus jadi Rp 0
+        $this->assertSame(300 - 29, $this->branchStock($this->janusCabang));
+        $this->assertSame(29, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
         $this->assertSame(1, FinancialTransaction::count());
-        $this->assertSame(28 * 30000, (int) FinancialTransaction::firstOrFail()->amount);
+        $this->assertSame(29 * 30000, (int) FinancialTransaction::firstOrFail()->amount);
 
         // Uji hapus seluruh transaksi yang tersisa pada rekap lain
         $smallReport = $this->createApprovedJanusReport('SR-JANUS-ALLDEL', '2026-11-28', [
@@ -1315,7 +1315,7 @@ class NewspaperJanusAuditPriceCorrectionTest extends TestCase
                 ->first()
         );
         $this->assertSame(0, app(SessionReportInventoryService::class)->getNetDeductedSheets($smallReport));
-        $this->assertSame(300 - 28, $this->branchStock($this->janusCabang));
+        $this->assertSame(300 - 29, $this->branchStock($this->janusCabang));
         $this->assertSame(0, (int) $smallHpp->total_sessions);
         $this->assertSame(0, (int) $smallHpp->total_sheets);
         $this->assertSame(0.0, (float) $smallHpp->revenue);

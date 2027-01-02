@@ -7,6 +7,7 @@ use App\Models\SessionReport;
 use App\Services\PricingService;
 use App\Services\SessionAuditCorrectionService;
 use App\Utils\RupiahHelper;
+use Carbon\Carbon;
 use Filament\Forms;
 use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Forms\Contracts\HasForms;
@@ -78,10 +79,14 @@ class SessionReportAuditCorrection extends Component implements HasForms
                         ->disabled()
                         ->dehydrated(false),
 
-                    Forms\Components\TextInput::make('report_date_display')
-                        ->label('Tanggal Rekap')
-                        ->disabled()
-                        ->dehydrated(false),
+                    Forms\Components\DatePicker::make('new_report_date')
+                        ->label('Tanggal Sesi')
+                        ->required()
+                        ->native(false)
+                        ->displayFormat('d M Y')
+                        ->format('Y-m-d')
+                        ->rules(['required', 'date'])
+                        ->live(),
 
                     Forms\Components\TextInput::make('cabang_name_display')
                         ->label('Cabang')
@@ -165,10 +170,11 @@ class SessionReportAuditCorrection extends Component implements HasForms
                     ->required()
                     ->rules(['required', 'integer', "min:{$minSheets}"])
                     ->live()
-                    ->afterStateUpdated(function ($state, Set $set) use ($report, $isExpressSharingProfit): void {
+                    ->afterStateUpdated(function ($state, Set $set, Get $get) use ($report, $isExpressSharingProfit): void {
                         $sheets = is_numeric($state) ? (int) $state : 0;
                         if ($sheets >= 1) {
-                            $price = app(PricingService::class)->calculateSessionPrice($sheets, $report?->report_date);
+                            $effectiveDate = $get('../../new_report_date') ?? $report?->report_date;
+                            $price = app(PricingService::class)->calculateSessionPrice($sheets, $effectiveDate);
                             $set('new_amount', $isExpressSharingProfit ? RupiahHelper::number($price) : $price);
                             $set('new_amount_display', RupiahHelper::format($price));
                         } else {
@@ -275,6 +281,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
                 ->content(function (Get $get) use ($report, $isExpressSharingProfit): HtmlString {
                     $rows = is_array($get('transaction_corrections')) ? $get('transaction_corrections') : [];
                     $pricingService = app(PricingService::class);
+                    $dateRow = static::datePreviewRow($report, $get('new_report_date'));
 
                     $oldSessions = $report ? $report->totalSessionCount() : 0;
                     $oldSheets = $report ? $report->totalSheetCount() : 0;
@@ -314,6 +321,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
                         . '<tr><th class="px-3 py-2 text-left">Keterangan</th><th class="px-3 py-2 text-right">Sebelum</th><th class="px-3 py-2 text-right">Sesudah</th></tr>'
                         . '</thead>'
                         . '<tbody class="divide-y divide-gray-200 dark:divide-gray-800">'
+                        . $dateRow
                         . '<tr><td class="px-3 py-1.5 font-medium">Total Sesi</td><td class="px-3 py-1.5 text-right">' . number_format($oldSessions) . '</td><td class="px-3 py-1.5 text-right font-bold text-sky-600 dark:text-sky-400">' . number_format($newSessions) . '</td></tr>'
                         . '<tr><td class="px-3 py-1.5 font-medium">Total Lembar</td><td class="px-3 py-1.5 text-right">' . number_format($oldSheets) . '</td><td class="px-3 py-1.5 text-right font-bold text-primary-600 dark:text-primary-400">' . number_format($newSheets) . '</td></tr>'
                         . '<tr><td class="px-3 py-1.5 font-medium">Total Tunai</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($oldCash)) . '</td><td class="px-3 py-1.5 text-right font-bold text-emerald-600 dark:text-emerald-400">' . e(RupiahHelper::format($newCash)) . '</td></tr>'
@@ -389,6 +397,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
                         $newQris = max(0, static::parseNominalInput($get('new_qris_amount') ?? $oldQris));
                         $newGrand = $newCash + $newQris;
                         $compAmount = $report ? $report->validCompensationAmount() : 0;
+                        $dateRow = static::datePreviewRow($report, $get('new_report_date'));
 
                         $compRow = $compAmount > 0
                             ? '<tr><td class="px-3 py-1.5 font-medium">Ganti Rugi (Tetap)</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($compAmount)) . '</td><td class="px-3 py-1.5 text-right font-semibold">' . e(RupiahHelper::format($compAmount)) . '</td></tr>'
@@ -402,6 +411,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
                             . '<tr><th class="px-3 py-2 text-left">Keterangan</th><th class="px-3 py-2 text-right">Sebelum</th><th class="px-3 py-2 text-right">Sesudah</th></tr>'
                             . '</thead>'
                             . '<tbody class="divide-y divide-gray-200 dark:divide-gray-800">'
+                            . $dateRow
                             . '<tr><td class="px-3 py-1.5 font-medium">Total Tunai</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($oldCash)) . '</td><td class="px-3 py-1.5 text-right font-bold text-emerald-600 dark:text-emerald-400">' . e(RupiahHelper::format($newCash)) . '</td></tr>'
                             . '<tr><td class="px-3 py-1.5 font-medium">Total QRIS</td><td class="px-3 py-1.5 text-right">' . e(RupiahHelper::format($oldQris)) . '</td><td class="px-3 py-1.5 text-right font-bold text-primary-600 dark:text-primary-400">' . e(RupiahHelper::format($newQris)) . '</td></tr>'
                             . '<tr class="bg-gray-50/70 dark:bg-gray-800/40"><td class="px-3 py-1.5 font-bold">Grand Total</td><td class="px-3 py-1.5 text-right font-semibold">' . e(RupiahHelper::format($oldGrand)) . '</td><td class="px-3 py-1.5 text-right font-bold text-gray-900 dark:text-white">' . e(RupiahHelper::format($newGrand)) . '</td></tr>'
@@ -435,7 +445,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
 
         $state = [
             'report_number' => $report?->report_number ?? '-',
-            'report_date_display' => $report?->report_date ? $report->report_date->translatedFormat('d F Y') : '-',
+            'new_report_date' => $report?->report_date?->format('Y-m-d'),
             'cabang_name_display' => $report?->cabang?->nama_cabang ?? '-',
             'current_total_sessions' => $currentSessions,
             'current_total_sheets' => $currentSheets,
@@ -470,6 +480,33 @@ class SessionReportAuditCorrection extends Component implements HasForms
         }
 
         return $state;
+    }
+
+    /**
+     * Baris pratinjau perubahan Tanggal Sesi jika berbeda dari tanggal awal rekap.
+     */
+    protected static function datePreviewRow(?SessionReport $report, mixed $newReportDateRaw): string
+    {
+        $oldReportDate = $report?->report_date;
+        $oldFormatted = $oldReportDate?->translatedFormat('d M Y') ?? '-';
+
+        try {
+            $newFormatted = filled($newReportDateRaw)
+                ? Carbon::parse($newReportDateRaw)->translatedFormat('d M Y')
+                : $oldFormatted;
+        } catch (\Throwable) {
+            return '';
+        }
+
+        if ($oldFormatted === $newFormatted) {
+            return '';
+        }
+
+        return '<tr><td class="px-3 py-1.5 font-medium">Tanggal Sesi</td><td class="px-3 py-1.5 text-right">'
+            . e($oldFormatted)
+            . '</td><td class="px-3 py-1.5 text-right font-bold text-amber-600 dark:text-amber-400">'
+            . e($newFormatted)
+            . '</td></tr>';
     }
 
     /**
@@ -561,11 +598,15 @@ class SessionReportAuditCorrection extends Component implements HasForms
      *     transaction_amounts: array<int, int>,
      *     cash_amount: ?int,
      *     qris_amount: ?int,
-     *     deleted_transaction_ids: array<int, int>
+     *     deleted_transaction_ids: array<int, int>,
+     *     new_report_date: ?string
      * }
      */
     public static function extractSubmissionPayload(?SessionReport $report, array $data): array
     {
+        $newReportDate = filled($data['new_report_date'] ?? null)
+            ? Carbon::parse($data['new_report_date'])->toDateString()
+            : null;
         $transactionSheets = [];
         $transactionAmounts = [];
         $deletedTransactionIds = [];
@@ -605,6 +646,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
                 'cash_amount' => null,
                 'qris_amount' => null,
                 'deleted_transaction_ids' => $deletedTransactionIds,
+                'new_report_date' => $newReportDate,
             ];
         }
 
@@ -626,6 +668,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
             'cash_amount' => $cashAmount,
             'qris_amount' => $qrisAmount,
             'deleted_transaction_ids' => [],
+            'new_report_date' => $newReportDate,
         ];
     }
 
@@ -683,6 +726,7 @@ class SessionReportAuditCorrection extends Component implements HasForms
                 $payload['cash_amount'],
                 $payload['qris_amount'],
                 $payload['deleted_transaction_ids'],
+                $payload['new_report_date'],
             );
 
             $this->isEditing = false;
@@ -691,8 +735,9 @@ class SessionReportAuditCorrection extends Component implements HasForms
             Notification::make()
                 ->title('Koreksi audit berhasil disimpan.')
                 ->body(sprintf(
-                    'Rekap %s diperbarui menjadi %d sesi dan %d lembar.',
+                    'Rekap %s (%s) diperbarui menjadi %d sesi dan %d lembar.',
                     $updated->report_number,
+                    $updated->report_date?->translatedFormat('d M Y') ?? '-',
                     $updated->totalSessionCount(),
                     $updated->totalSheetCount(),
                 ))

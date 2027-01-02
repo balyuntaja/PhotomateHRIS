@@ -98,9 +98,9 @@
 
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;">
             <tr style="border-bottom:1px solid #f1f5f9;">
-                <td style="padding:10px 16px;color:#64748b;border-bottom:1px solid #f1f5f9;">Total Sesi Cabang Hari Ini:</td>
+                <td style="padding:10px 16px;color:#64748b;border-bottom:1px solid #f1f5f9;">Total Sesi Rekap:</td>
                 <td style="padding:10px 16px;color:#0f172a;font-weight:600;text-align:right;border-bottom:1px solid #f1f5f9;">
-                    {{ $bonusDetails['day_total_sessions'] ?? 0 }} / {{ $bonusDetails['target_sessions'] ?? 30 }} sesi
+                    {{ $bonusDetails['total_sessions'] ?? 0 }} sesi (Syarat &gt; {{ $bonusDetails['target_sessions'] ?? 30 }} sesi)
                 </td>
             </tr>
             <tr style="border-bottom:1px solid #f1f5f9;">

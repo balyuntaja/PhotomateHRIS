@@ -361,6 +361,39 @@ class SessionReportInventoryService
     }
 
     /**
+     * Sinkronkan tanggal transaksi stok Kertas Foto (serta cutoff 7 November 2026)
+     * ketika Tanggal Sesi (report_date) pada Rekap Sesi dikoreksi.
+     */
+    public function syncDateCorrection(
+        SessionReport $report,
+        ?Karyawan $actor = null,
+        ?string $reasonContext = null,
+    ): void {
+        if (! $this->hasReferenceColumns() || ! $report->id) {
+            return;
+        }
+
+        $targetDate = $report->report_date?->toDateString();
+        if ($targetDate === null) {
+            return;
+        }
+
+        if ($this->resolveTargetCabangId($report) !== null) {
+            $this->syncForReport($report, $actor, $reasonContext);
+
+            if (! $this->isWithinInventoryPeriod($report)) {
+                return;
+            }
+        }
+
+        InventoryTransaction::query()
+            ->where('session_report_id', $report->id)
+            ->where('reference_type', self::REFERENCE_TYPE)
+            ->whereDate('tanggal_transaksi', '!=', $targetDate)
+            ->update(['tanggal_transaksi' => $targetDate]);
+    }
+
+    /**
      * Lakukan pembalikan (reversal) penuh atas stok Kertas Foto yang pernah dikurangi
      * oleh Rekap Sesi ini tanpa menghapus histori transaksi sebelumnya.
      */

@@ -469,9 +469,9 @@ class SessionReportApprovalButtonTest extends TestCase
         $view->assertDontSee('bg-amber-50', false);
         $view->assertDontSee('border-amber-200', false);
         // Neutral proportional container must be present
-        $view->assertSee('Target Bonus Harian Belum Tercapai');
+        $view->assertSee('Target Bonus Belum Tercapai (≤ 30 Sesi)');
         $view->assertSee('10 Sesi');
-        $view->assertSee('20 Sesi');
+        $view->assertSee('21 Sesi');
         $view->assertSee('Bonus: Rp 0');
     }
 }

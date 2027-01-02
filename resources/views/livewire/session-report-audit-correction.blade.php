@@ -7,7 +7,7 @@
                         Riwayat Koreksi Audit
                     </h3>
                     <p class="text-[11px] text-gray-500 dark:text-gray-400">
-                        Catatan audit resmi atas penyesuaian Total Sesi dan Total Lembar oleh Admin / Super Admin.
+                        Catatan audit resmi atas penyesuaian Tanggal Sesi, Total Sesi, dan Total Lembar oleh Admin / Super Admin.
                     </p>
                 </div>
 
@@ -73,6 +73,9 @@
                             @foreach ($corrections as $correction)
                                 @php
                                     $txChanges = is_array($correction->transaction_changes) ? $correction->transaction_changes : [];
+                                    $hasDateChange = $correction->old_report_date !== null
+                                        && $correction->new_report_date !== null
+                                        && $correction->old_report_date->toDateString() !== $correction->new_report_date->toDateString();
                                     $hasGrandChange = $correction->old_grand_total_amount !== null
                                         && $correction->new_grand_total_amount !== null
                                         && (int) $correction->old_grand_total_amount !== (int) $correction->new_grand_total_amount;
@@ -95,6 +98,14 @@
                                         <span class="font-bold text-primary-700 dark:text-primary-300">{{ number_format($correction->new_total_sheets) }}</span>
                                     </td>
                                     <td class="px-3 py-2 space-y-1">
+                                        @if ($hasDateChange)
+                                            <div class="text-[11px] leading-snug">
+                                                <span class="font-semibold text-gray-800 dark:text-gray-200">Tanggal Sesi:</span>
+                                                <span class="text-gray-500">{{ $correction->old_report_date->translatedFormat('d M Y') }}</span>
+                                                <span class="mx-1 text-gray-400">&rarr;</span>
+                                                <strong class="text-amber-700 dark:text-amber-300">{{ $correction->new_report_date->translatedFormat('d M Y') }}</strong>
+                                            </div>
+                                        @endif
                                         @if ($txChanges !== [])
                                             @foreach ($txChanges as $chg)
                                                 <div class="text-[11px] leading-snug">
@@ -125,7 +136,7 @@
                                                 Grand Total: {{ \App\Utils\RupiahHelper::format((int) $correction->old_grand_total_amount) }}
                                                 &rarr; <span class="text-emerald-700 dark:text-emerald-300">{{ \App\Utils\RupiahHelper::format((int) $correction->new_grand_total_amount) }}</span>
                                             </div>
-                                        @elseif ($txChanges === [])
+                                        @elseif ($txChanges === [] && ! $hasDateChange)
                                             <span class="text-gray-400">-</span>
                                         @endif
                                     </td>

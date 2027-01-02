@@ -396,14 +396,20 @@ class BoothHppService
 
         $newSessions = $report->totalSessionCount();
         $newSheets = $report->totalSheetCount();
+        $newReportDate = $report->report_date?->toDateString();
 
         foreach ($records as $hpp) {
+            $oldReportDate = $hpp->report_date?->toDateString();
+            $dateChanged = $newReportDate !== null && $oldReportDate !== $newReportDate;
             $oldValues = [
+                'report_date' => $oldReportDate,
                 'total_sessions' => (int) $hpp->total_sessions,
                 'total_sheets' => (int) $hpp->total_sheets,
                 'total_hpp' => (float) $hpp->total_hpp,
                 'reconciliation_status' => $hpp->reconciliation_status,
             ];
+
+            $dateNote = $dateChanged ? ", Tanggal {$oldReportDate}->{$newReportDate}" : '';
 
             if ($hpp->isPosted()) {
                 $hpp->reconciliation_status = BoothSessionHpp::RECON_UNBALANCED;
@@ -413,10 +419,11 @@ class BoothHppService
                     $hpp,
                     'audit_mismatch',
                     $actor,
-                    "Koreksi audit pada rekap {$report->report_number} (sudah posted): Sesi {$oldSessions}->{$newSessions}, Lembar {$oldSheets}->{$newSheets}. Alasan: {$reason}",
+                    "Koreksi audit pada rekap {$report->report_number} (sudah posted): Sesi {$oldSessions}->{$newSessions}, Lembar {$oldSheets}->{$newSheets}{$dateNote}. Alasan: {$reason}",
                     $oldValues,
                     [
                         'reconciliation_status' => BoothSessionHpp::RECON_UNBALANCED,
+                        'report_date' => $newReportDate,
                         'report_sessions' => $newSessions,
                         'report_sheets' => $newSheets,
                     ]
@@ -425,6 +432,9 @@ class BoothHppService
                 continue;
             }
 
+            if ($newReportDate !== null) {
+                $hpp->report_date = $newReportDate;
+            }
             $hpp->total_sessions = $newSessions;
             $hpp->total_sheets = $newSheets;
             $hpp->revenue = (float) $report->grand_total_amount;
@@ -438,9 +448,10 @@ class BoothHppService
                 $hpp,
                 'audit_synced',
                 $actor,
-                "Sinkronisasi koreksi audit rekap {$report->report_number}: Sesi {$oldSessions}->{$newSessions}, Lembar {$oldSheets}->{$newSheets}. Alasan: {$reason}",
+                "Sinkronisasi koreksi audit rekap {$report->report_number}: Sesi {$oldSessions}->{$newSessions}, Lembar {$oldSheets}->{$newSheets}{$dateNote}. Alasan: {$reason}",
                 $oldValues,
                 [
+                    'report_date' => $hpp->report_date?->toDateString(),
                     'total_sessions' => (int) $hpp->total_sessions,
                     'total_sheets' => (int) $hpp->total_sheets,
                     'total_hpp' => (float) $hpp->total_hpp,

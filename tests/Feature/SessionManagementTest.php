@@ -774,27 +774,28 @@ class SessionManagementTest extends TestCase
 
         $this->assertTrue($bonusService->isEligibleBranch($cabangJanus));
 
-        // 1. Below 30 sessions (29 sessions) -> Bonus = 0
+        // 1. Below/at 30 sessions (29 and 30 sessions) -> Bonus = 0
         $belowTarget = $bonusService->calculateDailyBonus(29, 2, $cabangJanus);
         $this->assertFalse($belowTarget['target_reached']);
         $this->assertEquals(0, $belowTarget['total_bonus']);
         $this->assertEquals(0, $belowTarget['bonus_per_crew']);
-        $this->assertEquals(1, $belowTarget['remaining_sessions']);
+        $this->assertEquals(2, $belowTarget['remaining_sessions']);
 
-        // 2. Exact 30 sessions with 1 crew -> Bonus = Rp 50.000, 1 crew gets Rp 50.000
+        // 2. Exact 30 sessions -> Bonus must still be 0 (rule: > 30 sessions)
         $exactTarget1Crew = $bonusService->calculateDailyBonus(30, 1, $cabangJanus);
-        $this->assertTrue($exactTarget1Crew['target_reached']);
-        $this->assertEquals(50000, $exactTarget1Crew['total_bonus']);
-        $this->assertEquals(50000, $exactTarget1Crew['bonus_per_crew']);
+        $this->assertFalse($exactTarget1Crew['target_reached']);
+        $this->assertEquals(0, $exactTarget1Crew['total_bonus']);
+        $this->assertEquals(0, $exactTarget1Crew['bonus_per_crew']);
+        $this->assertEquals(1, $exactTarget1Crew['remaining_sessions']);
 
-        // 3. Exact 30 sessions with 2 crews -> Bonus = Rp 50.000, each gets Rp 25.000
         $exactTarget2Crews = $bonusService->calculateDailyBonus(30, 2, $cabangJanus);
-        $this->assertTrue($exactTarget2Crews['target_reached']);
-        $this->assertEquals(50000, $exactTarget2Crews['total_bonus']);
-        $this->assertEquals(25000, $exactTarget2Crews['bonus_per_crew']);
+        $this->assertFalse($exactTarget2Crews['target_reached']);
+        $this->assertEquals(0, $exactTarget2Crews['total_bonus']);
+        $this->assertEquals(0, $exactTarget2Crews['bonus_per_crew']);
 
-        // 4. Above 30 sessions (31 sessions & 40 sessions) -> Bonus remains flat Rp 50.000
+        // 3. Above 30 sessions (31 sessions & 40 sessions) -> Bonus = Rp 50.000
         $aboveTarget31 = $bonusService->calculateDailyBonus(31, 2, $cabangJanus);
+        $this->assertTrue($aboveTarget31['target_reached']);
         $this->assertEquals(50000, $aboveTarget31['total_bonus']);
         $this->assertEquals(25000, $aboveTarget31['bonus_per_crew']);
 
@@ -802,7 +803,7 @@ class SessionManagementTest extends TestCase
         $this->assertEquals(50000, $aboveTarget40['total_bonus']);
         $this->assertEquals(25000, $aboveTarget40['bonus_per_crew']);
 
-        // 5. 3 crews with >= 30 sessions -> Rp 50.000 / 3
+        // 4. 3 crews with > 30 sessions -> Rp 50.000 / 3
         $threeCrews = $bonusService->calculateDailyBonus(35, 3, $cabangJanus);
         $this->assertEquals(50000, $threeCrews['total_bonus']);
         $this->assertEquals((int) round(50000 / 3), $threeCrews['bonus_per_crew']);
@@ -816,8 +817,7 @@ class SessionManagementTest extends TestCase
         ]);
         $report->crews()->attach([$this->crewKia->karyawan_id, $this->crewShasha->karyawan_id]);
 
-        // Add transactions totaling 30 sessions
-        // 30 sessions @ 30.000 = 1 session each x 30
+        // Add transactions totaling 30 sessions -> bonus must be 0
         for ($i = 0; $i < 30; $i++) {
             SessionTransaction::create([
                 'session_report_id' => $report->id,
@@ -829,7 +829,22 @@ class SessionManagementTest extends TestCase
         $this->pricingService->recalculateReport($report);
         $report->refresh();
 
+        $this->assertEquals(30, $report->total_transactions);
         $this->assertEquals(30, $report->total_sessions);
+        $this->assertEquals(0, $report->bonus_amount);
+
+        // Add 1 more session (31 sessions) -> bonus becomes Rp 50.000
+        SessionTransaction::create([
+            'session_report_id' => $report->id,
+            'payment_method' => 'CASH',
+            'amount' => 30000,
+        ]);
+
+        $this->pricingService->recalculateReport($report);
+        $report->refresh();
+
+        $this->assertEquals(31, $report->total_transactions);
+        $this->assertEquals(31, $report->total_sessions);
         $this->assertEquals(50000, $report->bonus_amount);
         $this->assertTrue($report->isNewspaperJanus());
 
@@ -914,8 +929,8 @@ class SessionManagementTest extends TestCase
         ]);
         $report->crews()->attach([$this->crewKia->karyawan_id, $this->crewShasha->karyawan_id]);
 
-        // 30 sessions
-        for ($i = 0; $i < 30; $i++) {
+        // 31 sessions (> 30)
+        for ($i = 0; $i < 31; $i++) {
             SessionTransaction::create([
                 'session_report_id' => $report->id,
                 'payment_method' => 'CASH',
@@ -928,7 +943,7 @@ class SessionManagementTest extends TestCase
 
         $view = $this->view('filament.resources.session-reports.review-modal', ['record' => $report]);
         $view->assertSee('Bonus Crew Cabang Newspaper Janus');
-        $view->assertSee('TARGET HARIAN TERCAPAI (≥ 30 SESI)');
+        $view->assertSee('TARGET BONUS TERCAPAI (> 30 SESI)');
         $view->assertSee('Rp 50.000');
         $view->assertSee('Rp 25.000');
         $view->assertSee('Kia');

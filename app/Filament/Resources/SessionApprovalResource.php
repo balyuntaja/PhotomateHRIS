@@ -135,7 +135,7 @@ class SessionApprovalResource extends Resource
                             $perCrew = $crewCount > 0 ? (int) round($bonus / $crewCount) : 0;
                             return RupiahHelper::format($bonus) . ($crewCount > 0 ? ' (@ ' . RupiahHelper::format($perCrew) . ')' : '');
                         }
-                        return RupiahHelper::format(0) . ' (Target 30 sesi)';
+                        return RupiahHelper::format(0) . ' (Target > 30 sesi)';
                     })
                     ->badge()
                     ->color(function (string $state, ?SessionReport $record): string {

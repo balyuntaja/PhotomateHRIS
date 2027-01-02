@@ -15,6 +15,8 @@ class SessionReportAuditCorrection extends Model
     protected $fillable = [
         'session_report_id',
         'report_number',
+        'old_report_date',
+        'new_report_date',
         'old_total_sessions',
         'new_total_sessions',
         'old_total_sheets',
@@ -33,6 +35,8 @@ class SessionReportAuditCorrection extends Model
     ];
 
     protected $casts = [
+        'old_report_date' => 'date',
+        'new_report_date' => 'date',
         'old_total_sessions' => 'integer',
         'new_total_sessions' => 'integer',
         'old_total_sheets' => 'integer',

@@ -593,6 +593,226 @@ class SessionReportAuditCorrectionTest extends TestCase
         $this->assertSame(15, $event->total_allocated_sheets);
     }
 
+    public function test_edit_report_date_on_approved_janus_report_syncs_finance_inventory_booth_hpp_and_audit_trail(): void
+    {
+        $this->travelTo('2026-12-30 10:00:00');
+
+        $report = $this->createApprovedTransactionReport(
+            cabang: $this->janusCabang,
+            reportNumber: 'SR-JANUS-DATE-01',
+            date: '2026-12-29',
+            sessions: 10,
+            sheets: 10,
+        );
+
+        $this->boothHppService->setStandardRate(BoothSessionHpp::BOOTH_JANUS, 2500, true, $this->superAdmin);
+        $this->boothHppService->syncApprovedRecaps(BoothSessionHpp::BOOTH_JANUS);
+        $hpp = BoothSessionHpp::where('session_report_id', $report->id)->firstOrFail();
+        $this->assertSame('2026-12-29', $hpp->report_date?->toDateString());
+
+        $finTx = FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)
+            ->where('source_id', (string) $report->id)
+            ->firstOrFail();
+        $this->assertSame('2026-12-29', $finTx->transaction_date?->toDateString());
+        $this->assertSame(12, (int) $finTx->period_month);
+
+        $this->assertSame(300 - 10, $this->branchStock($this->janusCabang));
+        $invTx = InventoryTransaction::where('session_report_id', $report->id)->sole();
+        $this->assertSame('2026-12-29', $invTx->tanggal_transaksi?->toDateString());
+
+        // Edit Tanggal Sesi via action tabel Edit Koreksi Audit di Riwayat Rekap Sesi (2026-12-29 -> 2026-11-30)
+        $this->actingAs($this->admin);
+        Livewire::test(ListSessionHistories::class)
+            ->callTableAction('edit_koreksi_audit', $report, [
+                'new_report_date' => '2026-11-30',
+                'reason' => 'Crew salah pilih tanggal sesi saat input awal',
+            ])
+            ->assertHasNoTableActionErrors()
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $report->refresh();
+        $finTx->refresh();
+        $invTx->refresh();
+        $hpp->refresh();
+
+        $this->assertSame('2026-11-30', $report->report_date?->toDateString());
+        $this->assertSame('SR-JANUS-DATE-01', $report->report_number);
+        $this->assertSame(10, $report->totalSessionCount());
+        $this->assertSame(10, $report->totalSheetCount());
+        $this->assertSame(300000, (int) $report->grand_total_amount);
+        $this->assertSame(0, (int) $report->bonus_amount);
+
+        // Keuangan tersinkron tanpa duplikasi & periode bulan ikut berubah (Desember -> November)
+        $this->assertSame(1, FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)->count());
+        $this->assertSame('2026-11-30', $finTx->transaction_date?->toDateString());
+        $this->assertSame(2026, (int) $finTx->period_year);
+        $this->assertSame(11, (int) $finTx->period_month);
+
+        // Inventory tidak memotong ulang stok dan tanggal transaksi ikut diperbarui
+        $this->assertSame(300 - 10, $this->branchStock($this->janusCabang));
+        $this->assertSame(10, app(SessionReportInventoryService::class)->getNetDeductedSheets($report));
+        $this->assertSame('2026-11-30', $invTx->tanggal_transaksi?->toDateString());
+
+        // Booth HPP ikut diperbarui tanggalnya
+        $this->assertSame('2026-11-30', $hpp->report_date?->toDateString());
+
+        // Audit correction log mencatat old_report_date & new_report_date dan tampil di Livewire View
+        $audit = AuditCorrectionModel::where('session_report_id', $report->id)->sole();
+        $this->assertSame('2026-12-29', $audit->old_report_date?->toDateString());
+        $this->assertSame('2026-11-30', $audit->new_report_date?->toDateString());
+
+        Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
+            ->assertSee('Tanggal Sesi:')
+            ->assertSee($audit->old_report_date->translatedFormat('d M Y'))
+            ->assertSee($audit->new_report_date->translatedFormat('d M Y'));
+
+        // Edit kembali via Livewire SessionReportAuditCorrection (Modal Detail / View) ke 2026-12-01
+        Livewire::test(SessionReportAuditCorrection::class, ['reportId' => $report->id])
+            ->call('openEdit')
+            ->assertSet('isEditing', true)
+            ->assertSet('data.new_report_date', fn ($value): bool => str_starts_with((string) $value, '2026-11-30'))
+            ->set('data.new_report_date', '2026-12-01')
+            ->set('data.reason', 'Penyesuaian ulang tanggal ke 1 Des 2026')
+            ->call('save')
+            ->assertHasNoFormErrors()
+            ->assertSet('isEditing', false)
+            ->assertNotified('Koreksi audit berhasil disimpan.');
+
+        $this->assertSame('2026-12-01', $report->fresh()->report_date?->toDateString());
+        $this->assertSame('2026-12-01', $finTx->fresh()->transaction_date?->toDateString());
+        $this->assertSame(12, (int) $finTx->fresh()->period_month);
+        $this->assertSame('2026-12-01', $invTx->fresh()->tanggal_transaksi?->toDateString());
+        $this->assertSame('2026-12-01', $hpp->fresh()->report_date?->toDateString());
+    }
+
+    public function test_edit_report_date_crossing_inventory_cutoff_and_express_event_dates(): void
+    {
+        $this->travelTo('2026-12-30 10:00:00');
+
+        // 1. Rekap approved Express sebelum cutoff (2026-11-05) tanpa event_date eksplisit -> tanpa potongan stok awal
+        $expressReport = SessionReport::create([
+            'report_number' => 'SR-EXP-CUTOFF-01',
+            'cabang_id' => $this->expressSharingProfit->cabang_id,
+            'report_date' => '2026-11-05',
+            'event_note' => 'Event Salah Tanggal',
+            'event_date' => null,
+            'submitted_by' => $this->crew->karyawan_id,
+            'submitted_at' => now(),
+            'status' => SessionReport::STATUS_WAITING_APPROVAL,
+        ]);
+        $expressReport->crews()->attach([$this->crew->karyawan_id]);
+        $expressReport->transactions()->create([
+            'payment_method' => 'CASH',
+            'session_count' => 8,
+            'amount' => 180000,
+        ]);
+        $expressReport = $this->workflowService->approve($expressReport, $this->supervisor);
+
+        $this->assertSame(500, $this->branchStock($this->expressCanonical));
+        $this->assertSame(0, app(SessionReportInventoryService::class)->getNetDeductedSheets($expressReport));
+
+        // Buat ExpressEvent terhubung manual pada tanggal salah
+        $event = ExpressEvent::create([
+            'event_name' => 'Event Salah Tanggal',
+            'operational_type' => ExpressEvent::TYPE_SHARING_PROFIT,
+            'start_date' => '2026-11-05',
+            'end_date' => '2026-11-05',
+            'reconciliation_status' => ExpressEvent::RECON_FULLY_ALLOCATED,
+            'hpp_status' => ExpressEvent::HPP_PENDING,
+        ]);
+        $recap = $event->recaps()->create([
+            'session_report_id' => $expressReport->id,
+            'status' => \App\Models\ExpressEventRecap::STATUS_ACTIVE,
+        ]);
+        $recap->allocations()->create([
+            'allocated_sessions' => 1,
+            'allocated_sheets' => 8,
+            'allocated_revenue' => 180000,
+        ]);
+
+        // Koreksi tanggal ke 2026-11-10 (>= cutoff 7 Nov 2026) -> stok otomatis terpotong 8 lembar & tanggal event ikut berubah
+        $this->auditService->correctTotals(
+            $expressReport,
+            $this->superAdmin,
+            1,
+            8,
+            'Pindah tanggal ke 10 Nov 2026',
+            newReportDate: '2026-11-10',
+        );
+
+        $this->assertSame('2026-11-10', $expressReport->fresh()->report_date?->toDateString());
+        $this->assertSame(500 - 8, $this->branchStock($this->expressCanonical));
+        $this->assertSame(8, app(SessionReportInventoryService::class)->getNetDeductedSheets($expressReport));
+        $this->assertSame('2026-11-10', $event->fresh()->start_date?->toDateString());
+        $this->assertSame('2026-11-10', $event->fresh()->end_date?->toDateString());
+
+        $finTx = FinancialTransaction::where('source_type', SessionReportFinancialService::SOURCE)
+            ->whereIn('source_id', [(string) $expressReport->id, $expressReport->id . '-CASH'])
+            ->firstOrFail();
+        $this->assertSame('2026-11-10', $finTx->transaction_date?->toDateString());
+
+        // Koreksi balik ke 2026-11-04 (< cutoff) -> stok otomatis dikembalikan (+8) & tanggal event ikut balik
+        $this->auditService->correctTotals(
+            $expressReport->fresh(),
+            $this->superAdmin,
+            1,
+            8,
+            'Kembalikan tanggal ke sebelum cutoff 4 Nov 2026',
+            newReportDate: '2026-11-04',
+        );
+
+        $this->assertSame(500, $this->branchStock($this->expressCanonical));
+        $this->assertSame(0, app(SessionReportInventoryService::class)->getNetDeductedSheets($expressReport));
+        $this->assertSame('2026-11-04', $event->fresh()->start_date?->toDateString());
+        $this->assertSame('2026-11-04', $finTx->fresh()->transaction_date?->toDateString());
+    }
+
+    public function test_edit_report_date_on_golio_does_not_duplicate_finance_and_validates_input(): void
+    {
+        $this->travelTo('2026-12-30 10:00:00');
+
+        $golioReport = $this->createApprovedTransactionReport(
+            cabang: $this->golioCabang,
+            reportNumber: 'SR-GOLIO-DATE-01',
+            date: '2026-12-20',
+            sessions: 5,
+            sheets: 5,
+        );
+        FinancialTransaction::query()->delete();
+
+        $this->boothHppService->setStandardRate(BoothSessionHpp::BOOTH_GOLIO, 2000, true, $this->superAdmin);
+        $this->boothHppService->syncApprovedRecaps(BoothSessionHpp::BOOTH_GOLIO);
+        $golioHpp = BoothSessionHpp::where('session_report_id', $golioReport->id)->firstOrFail();
+
+        $this->auditService->correctTotals(
+            $golioReport,
+            $this->superAdmin,
+            5,
+            5,
+            'Koreksi tanggal rekap Golio',
+            newReportDate: '2026-12-19',
+        );
+
+        $this->assertSame('2026-12-19', $golioReport->fresh()->report_date?->toDateString());
+        $this->assertSame('2026-12-19', $golioHpp->fresh()->report_date?->toDateString());
+        $this->assertSame(0, FinancialTransaction::count());
+
+        // Tanggal tidak valid harus ditolak
+        try {
+            $this->auditService->correctTotals(
+                $golioReport->fresh(),
+                $this->superAdmin,
+                5,
+                5,
+                'Tanggal invalid',
+                newReportDate: 'bukan-tanggal',
+            );
+            $this->fail('Seharusnya melempar ValidationException.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('new_report_date', $e->errors());
+        }
+    }
+
     protected function makeBranch(string $id, string $name): Cabang
     {
         return Cabang::create([

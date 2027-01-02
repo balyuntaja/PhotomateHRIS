@@ -281,9 +281,8 @@ class SessionWorkflowService
             $lockedReport->approved_at = now();
             $lockedReport->saveQuietly();
 
-            // Bonus harian Janus dihitung dari seluruh rekap approved pada hari yang sama,
-            // sehingga angka bonus semua rekap hari itu diselaraskan setelah status berubah.
-            app(BranchBonusService::class)->syncDailyBonusAmounts($lockedReport);
+            // Bonus Newspaper Janus dihitung per rekap berdasarkan total sesi rekap tersebut (> 30 sesi).
+            app(BranchBonusService::class)->syncReportBonusAmount($lockedReport);
 
             $this->logAction($lockedReport, $supervisor, 'APPROVED', $note ?: 'Validated.');
 
@@ -450,7 +449,7 @@ class SessionWorkflowService
 
             $lockedReport->saveQuietly();
 
-            app(BranchBonusService::class)->syncDailyBonusAmounts($lockedReport);
+            app(BranchBonusService::class)->syncReportBonusAmount($lockedReport);
 
             $noteText = sprintf(
                 'Koreksi Total Lembar dari %d menjadi %d lembar.%s',
@@ -516,7 +515,7 @@ class SessionWorkflowService
             $lockedReport->approved_at = null;
             $lockedReport->saveQuietly();
 
-            app(BranchBonusService::class)->syncDailyBonusAmounts($lockedReport);
+            app(BranchBonusService::class)->syncReportBonusAmount($lockedReport);
 
             $this->logAction($lockedReport, $actor, 'APPROVAL_CANCELLED', $trimmedReason);
 

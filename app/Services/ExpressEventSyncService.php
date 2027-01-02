@@ -380,6 +380,7 @@ class ExpressEventSyncService
         Karyawan $actor,
         string $reason,
         bool $syncRevenue = false,
+        bool $syncDates = false,
     ): void {
         if (! Schema::hasTable('express_events') || ! Schema::hasTable('express_event_recaps')) {
             return;
@@ -400,7 +401,7 @@ class ExpressEventSyncService
         $newSheets = $report->totalSheetCount();
 
         foreach ($eventIds as $eventId) {
-            DB::transaction(function () use ($eventId, $report, $oldSessions, $oldSheets, $newSessions, $newSheets, $actor, $reason, $syncRevenue): void {
+            DB::transaction(function () use ($eventId, $report, $oldSessions, $oldSheets, $newSessions, $newSheets, $actor, $reason, $syncRevenue, $syncDates): void {
                 /** @var ExpressEvent|null $lockedEvent */
                 $lockedEvent = ExpressEvent::where('id', $eventId)->lockForUpdate()->first();
                 if (! $lockedEvent || $lockedEvent->isFinalized()) {
@@ -442,7 +443,12 @@ class ExpressEventSyncService
                 $alloc->update($allocUpdates);
 
                 $lockedEvent->unsetRelation('recaps');
-                $lockedEvent->load(['recaps.sessionReport.cabang', 'recaps.latestAllocation']);
+                $lockedEvent->load(['recaps.sessionReport.cabang', 'recaps.sessionReport.event', 'recaps.sessionReport.invoice', 'recaps.latestAllocation']);
+
+                $oldStartDate = $lockedEvent->start_date?->toDateString();
+                $oldEndDate = $lockedEvent->end_date?->toDateString();
+                $newStartDate = $oldStartDate;
+                $newEndDate = $oldEndDate;
 
                 if ($lockedEvent->isPosted()) {
                     $lockedEvent->update(['reconciliation_status' => ExpressEvent::RECON_NEEDS_REVIEW]);
@@ -460,11 +466,27 @@ class ExpressEventSyncService
                         }
                     }
 
-                    $lockedEvent->update([
+                    $eventUpdates = [
                         'reconciliation_status' => $hasPartial
                             ? ExpressEvent::RECON_PARTIAL
                             : ExpressEvent::RECON_FULLY_ALLOCATED,
-                    ]);
+                    ];
+
+                    if ($syncDates) {
+                        $approvedReports = $lockedEvent->recaps
+                            ->where('status', ExpressEventRecap::STATUS_ACTIVE)
+                            ->map(fn (ExpressEventRecap $r) => $r->sessionReport)
+                            ->filter(fn (?SessionReport $r): bool => $r !== null && $r->status === SessionReport::STATUS_APPROVED)
+                            ->values();
+
+                        if ($approvedReports->isNotEmpty()) {
+                            [$newStartDate, $newEndDate] = $this->computeEventDateBounds($approvedReports);
+                            $eventUpdates['start_date'] = $newStartDate;
+                            $eventUpdates['end_date'] = $newEndDate;
+                        }
+                    }
+
+                    $lockedEvent->update($eventUpdates);
                 }
 
                 $lockedEvent->unsetRelation('latestHpp');
@@ -490,6 +512,8 @@ class ExpressEventSyncService
                         'allocated_sessions' => $oldAllocSessions,
                         'allocated_sheets' => $oldAllocSheets,
                         'allocated_revenue' => $oldAllocRevenue,
+                        'start_date' => $oldStartDate,
+                        'end_date' => $oldEndDate,
                     ],
                     [
                         'session_report_id' => $report->id,
@@ -497,10 +521,12 @@ class ExpressEventSyncService
                         'allocated_sessions' => $newSessions,
                         'allocated_sheets' => $newSheets,
                         'allocated_revenue' => $newAllocRevenue,
+                        'start_date' => $newStartDate,
+                        'end_date' => $newEndDate,
                         'reason' => $reason,
                     ],
                     sprintf(
-                        'Sinkronisasi koreksi audit %s (Sesi %d -> %d, Lembar %d -> %d%s). Alasan: %s',
+                        'Sinkronisasi koreksi audit %s (Sesi %d -> %d, Lembar %d -> %d%s%s). Alasan: %s',
                         $report->report_number,
                         $oldSessions,
                         $newSessions,
@@ -508,6 +534,9 @@ class ExpressEventSyncService
                         $newSheets,
                         $newAllocRevenue !== $oldAllocRevenue
                             ? sprintf(', Omzet Rp %s -> Rp %s', number_format($oldAllocRevenue, 0, ',', '.'), number_format($newAllocRevenue, 0, ',', '.'))
+                            : '',
+                        ($syncDates && ($oldStartDate !== $newStartDate || $oldEndDate !== $newEndDate))
+                            ? sprintf(', Tanggal Event %s..%s -> %s..%s', $oldStartDate ?? '-', $oldEndDate ?? '-', $newStartDate ?? '-', $newEndDate ?? '-')
                             : '',
                         $reason
                     ),

@@ -820,7 +820,7 @@ class ExpressEventAllocationService
                     $report->saveQuietly();
                     $report->allowAuthorizedApprovedMutation(false);
 
-                    app(BranchBonusService::class)->syncDailyBonusAmounts($report);
+                    app(BranchBonusService::class)->syncReportBonusAmount($report);
 
                     $inventoryContext = "koreksi alokasi Manajemen HPP ({$lockedEvent->event_name}): {$trimmedReason}";
                     app(SessionReportInventoryService::class)->adjustExistingLinkedReportDelta(

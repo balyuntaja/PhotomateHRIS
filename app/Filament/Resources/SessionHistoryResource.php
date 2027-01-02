@@ -157,7 +157,7 @@ class SessionHistoryResource extends Resource
                             $perCrew = $crewCount > 0 ? (int) round($bonus / $crewCount) : 0;
                             return RupiahHelper::format($bonus) . ($crewCount > 0 ? ' (@ ' . RupiahHelper::format($perCrew) . ')' : '');
                         }
-                        return RupiahHelper::format(0) . ' (Target 30 sesi)';
+                        return RupiahHelper::format(0) . ' (Target > 30 sesi)';
                     })
                     ->badge()
                     ->color(function (string $state, SessionReport $record): string {
@@ -282,7 +282,7 @@ class SessionHistoryResource extends Resource
                     ->authorize('correctAuditTotals')
                     ->visible(fn (SessionReport $record): bool => Gate::allows('correctAuditTotals', $record))
                     ->modalHeading(fn (SessionReport $record): string => 'Edit Koreksi Audit #' . $record->report_number)
-                    ->modalDescription('Khusus Admin & Super Admin: koreksi Total Sesi dan Total Lembar (serta nominal otomatis per transaksi untuk Newspaper Janus & Express Sharing Profit) disinkronkan secara atomik ke Keuangan, HPP, dan Inventory tanpa duplikasi.')
+                    ->modalDescription('Khusus Admin & Super Admin: koreksi Tanggal Sesi, Total Sesi, dan Total Lembar (serta nominal otomatis per transaksi untuk Newspaper Janus & Express Sharing Profit) disinkronkan secara atomik ke Keuangan, HPP, dan Inventory tanpa duplikasi.')
                     ->modalWidth(fn (SessionReport $record): string => SessionReportAuditCorrection::usesJanusTransactionCorrection($record) ? '5xl' : 'lg')
                     ->modalSubmitActionLabel('Simpan Koreksi')
                     ->fillForm(fn (SessionReport $record): array => SessionReportAuditCorrection::initialFormState($record))
@@ -308,13 +308,15 @@ class SessionHistoryResource extends Resource
                                 $payload['cash_amount'],
                                 $payload['qris_amount'],
                                 $payload['deleted_transaction_ids'],
+                                $payload['new_report_date'],
                             );
 
                             Notification::make()
                                 ->title('Koreksi audit berhasil disimpan.')
                                 ->body(sprintf(
-                                    'Rekap %s diperbarui menjadi %d sesi dan %d lembar.',
+                                    'Rekap %s (%s) diperbarui menjadi %d sesi dan %d lembar.',
                                     $updated->report_number,
+                                    $updated->report_date?->translatedFormat('d M Y') ?? '-',
                                     $updated->totalSessionCount(),
                                     $updated->totalSheetCount(),
                                 ))

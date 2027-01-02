@@ -7,6 +7,7 @@ use App\Models\SessionReport;
 use App\Models\SessionReportAuditCorrection;
 use App\Models\SessionTransaction;
 use App\Utils\RupiahHelper;
+use Carbon\Carbon;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -47,6 +48,7 @@ class SessionAuditCorrectionService
         ?int $newCashAmount = null,
         ?int $newQrisAmount = null,
         array $deletedTransactionIds = [],
+        ?string $newReportDate = null,
     ): SessionReport {
         if ((! $actor->isAdminOrSuperAdmin() && ! $actor->can('correct_session_report_audit'))
             || Gate::forUser($actor)->denies('correctAuditTotals', $report)) {
@@ -91,6 +93,15 @@ class SessionAuditCorrectionService
             $errors['new_qris_amount'] = 'Total QRIS setelah koreksi tidak boleh bernilai negatif.';
         }
 
+        $normalizedNewReportDate = null;
+        if ($newReportDate !== null && trim($newReportDate) !== '') {
+            try {
+                $normalizedNewReportDate = Carbon::parse(trim($newReportDate))->toDateString();
+            } catch (\Throwable) {
+                $errors['new_report_date'] = 'Tanggal sesi setelah koreksi tidak valid.';
+            }
+        }
+
         if ($errors !== []) {
             throw ValidationException::withMessages($errors);
         }
@@ -106,6 +117,7 @@ class SessionAuditCorrectionService
             $newCashAmount,
             $newQrisAmount,
             $normalizedDeletedIds,
+            $normalizedNewReportDate,
         ): SessionReport {
             /** @var SessionReport $lockedReport */
             $lockedReport = SessionReport::query()
@@ -113,6 +125,10 @@ class SessionAuditCorrectionService
                 ->with(['cabang', 'transactions' => fn ($q) => $q->orderBy('id'), 'approver'])
                 ->findOrFail($report->id);
 
+            $oldReportDate = $lockedReport->report_date?->toDateString();
+            $effectiveNewReportDate = $normalizedNewReportDate ?? $oldReportDate;
+            $dateChanged = $effectiveNewReportDate !== null && $effectiveNewReportDate !== $oldReportDate;
+            $effectiveDateForPricing = $effectiveNewReportDate ?? $lockedReport->report_date;
             $oldTotalSessions = $lockedReport->totalSessionCount();
             $oldTotalSheets = $lockedReport->totalSheetCount();
             $oldCashAmount = (int) $lockedReport->total_cash_amount;
@@ -198,7 +214,7 @@ class SessionAuditCorrectionService
                     } elseif (! $allowsCustomNominalEdit && $newTrxSheets === 0) {
                         $newTrxAmount = 0;
                     } elseif ($newTrxSheets !== $oldTrxSheets) {
-                        $newTrxAmount = $this->pricingService->calculateSessionPrice($newTrxSheets, $lockedReport->report_date);
+                        $newTrxAmount = $this->pricingService->calculateSessionPrice($newTrxSheets, $effectiveDateForPricing);
                     } else {
                         $newTrxAmount = $oldTrxAmount;
                     }
@@ -264,6 +280,9 @@ class SessionAuditCorrectionService
                 $newGrandTotalAmount = $cashAmount + $qrisAmount;
 
                 $lockedReport->allowAuthorizedApprovedMutation(true);
+                if ($dateChanged) {
+                    $lockedReport->report_date = $effectiveNewReportDate;
+                }
                 $lockedReport->total_transactions = $effectiveNewTotalSessions;
                 $lockedReport->total_sessions = $effectiveNewTotalSheets;
                 $lockedReport->total_cash_amount = $cashAmount;
@@ -287,6 +306,9 @@ class SessionAuditCorrectionService
                 $newGrandTotalAmount = $cashAmount + $qrisAmount;
 
                 $lockedReport->allowAuthorizedApprovedMutation(true);
+                if ($dateChanged) {
+                    $lockedReport->report_date = $effectiveNewReportDate;
+                }
                 $lockedReport->total_transactions = $effectiveNewTotalSessions;
                 $lockedReport->total_sessions = $effectiveNewTotalSheets;
                 $lockedReport->total_cash_amount = $cashAmount;
@@ -301,8 +323,11 @@ class SessionAuditCorrectionService
                     || $newGrandTotalAmount !== $oldGrandTotalAmount;
             } else {
                 // Cabang mode manual / CSV atau rekap tanpa koreksi rincian transaksi:
-                // perbarui jumlah sesi & lembar tanpa mengubah nominal uang atau mekanisme harga.
+                // perbarui jumlah sesi & lembar (serta tanggal sesi bila dikoreksi) tanpa mengubah nominal uang.
                 $lockedReport->allowAuthorizedApprovedMutation(true);
+                if ($dateChanged) {
+                    $lockedReport->report_date = $effectiveNewReportDate;
+                }
                 $lockedReport->total_transactions = $effectiveNewTotalSessions;
                 $lockedReport->total_sessions = $effectiveNewTotalSheets;
                 $lockedReport->has_audit_correction = true;
@@ -326,6 +351,8 @@ class SessionAuditCorrectionService
             SessionReportAuditCorrection::create([
                 'session_report_id' => $lockedReport->id,
                 'report_number' => (string) $lockedReport->report_number,
+                'old_report_date' => $oldReportDate,
+                'new_report_date' => $effectiveNewReportDate,
                 'old_total_sessions' => $oldTotalSessions,
                 'new_total_sessions' => $effectiveNewTotalSessions,
                 'old_total_sheets' => $oldTotalSheets,
@@ -343,11 +370,13 @@ class SessionAuditCorrectionService
                 'corrected_at' => now(),
             ]);
 
-            $this->branchBonusService->syncDailyBonusAmounts($lockedReport);
+            $this->branchBonusService->syncReportBonusAmount($lockedReport);
 
             if ($lockedReport->isApproved()) {
                 if ($supportsTxPriceCorrection && $financialUpdated) {
                     $this->financialService->syncOnApproval($lockedReport, $actor);
+                } elseif ($dateChanged && ! $lockedReport->isGolio()) {
+                    $this->financialService->reconcileExistingReportTransactions($lockedReport, $actor);
                 }
 
                 $this->inventoryService->adjustExistingLinkedReportDelta(
@@ -356,6 +385,14 @@ class SessionAuditCorrectionService
                     'koreksi audit riwayat rekap sesi: ' . $trimmedReason
                 );
 
+                if ($dateChanged) {
+                    $this->inventoryService->syncDateCorrection(
+                        $lockedReport,
+                        $actor,
+                        'koreksi tanggal audit riwayat rekap sesi: ' . $trimmedReason
+                    );
+                }
+
                 $this->expressEventSyncService->syncEventsFromAuditCorrection(
                     $lockedReport,
                     $oldTotalSessions,
@@ -363,6 +400,7 @@ class SessionAuditCorrectionService
                     $actor,
                     $trimmedReason,
                     syncRevenue: $financialUpdated,
+                    syncDates: $dateChanged,
                 );
 
                 $this->boothHppService->syncReportFromAuditCorrection(
