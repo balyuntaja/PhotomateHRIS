@@ -144,7 +144,8 @@ class AdminPanelProvider extends PanelProvider
                 fn (): \Illuminate\Support\HtmlString => new \Illuminate\Support\HtmlString(
                     '<script src="'.asset('js/queue-poster.js').'"></script>'.
                     '<script src="'.asset('js/rupiah.js').'"></script>'.
-                    '<script src="'.asset('js/evidence-upload.js').'?v='.filemtime(public_path('js/evidence-upload.js')).'"></script>'
+                    '<script src="'.asset('js/evidence-upload.js').'?v='.filemtime(public_path('js/evidence-upload.js')).'"></script>'.
+                    '<script src="'.asset('js/sidebar-drawer.js').'?v='.filemtime(public_path('js/sidebar-drawer.js')).'"></script>'
                 )
             );
     }

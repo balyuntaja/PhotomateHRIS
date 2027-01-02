@@ -432,13 +432,13 @@ class KeuanganTransactionTest extends TestCase
         $tanggalTransaksi = Carbon::today()->day > 1
             ? Carbon::today()->subDays(1)->toDateString()
             : Carbon::today()->addDay()->toDateString();
-        $periode = Carbon::today()->format('Y-m');
+        $expectedDate = Carbon::parse($tanggalTransaksi);
 
         Livewire::test(KeuanganInputTransaksi::class)
             ->assertSuccessful()
+            ->assertFormFieldDoesNotExist('period')
             ->fillForm([
                 'account_id' => $account->id,
-                'period' => $periode,
                 'transaction_date' => $tanggalTransaksi,
                 'transaction_type' => FinancialTransaction::TYPE_INCOME,
                 'parent_category_id' => $this->incomeCategory->parent_category_id,
@@ -458,7 +458,7 @@ class KeuanganTransactionTest extends TestCase
             ->assertSet('data.description', null)
             ->assertSet('data.party_id', null)
             ->assertSet('data.account_id', $account->id)
-            ->assertSet('data.period', $periode)
+            ->assertSet('data.transaction_date', fn ($value): bool => Carbon::parse($value)->toDateString() === $tanggalTransaksi)
             ->assertSet('data.transaction_type', FinancialTransaction::TYPE_INCOME);
 
         $transaction = FinancialTransaction::firstOrFail();
@@ -468,6 +468,8 @@ class KeuanganTransactionTest extends TestCase
         $this->assertSame($account->id, $transaction->account_id);
         $this->assertSame($party->id, $transaction->party_id);
         $this->assertSame($tanggalTransaksi, $transaction->transaction_date->toDateString());
+        $this->assertSame((int) $expectedDate->year, $transaction->period_year);
+        $this->assertSame((int) $expectedDate->month, $transaction->period_month);
         $this->assertNotSame($transaction->transaction_date->toDateString(), $transaction->created_at->toDateString());
         $this->assertSame('Pelunasan Event A', $transaction->description);
         $this->assertSame($this->managerFinance->karyawan_id, $transaction->created_by);

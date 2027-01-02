@@ -16,6 +16,8 @@ use App\Models\Karyawan;
 use App\Models\Permission;
 use App\Models\Perusahaan;
 use App\Models\Role;
+use App\Services\KeuanganService;
+use App\Services\RekapPerbulanService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -144,9 +146,9 @@ class KeuanganInputTransaksiTest extends TestCase
         $this->actingAs($this->managerFinance);
 
         Livewire::test(KeuanganInputTransaksi::class)
+            ->assertFormFieldDoesNotExist('period')
             ->fillForm([
                 'account_id' => $this->express->id,
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-07',
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $this->expenseParentCategory->id,
@@ -192,7 +194,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => $this->express->id,
-                'period' => Carbon::today()->format('Y-m'),
                 'transaction_date' => Carbon::today()->toDateString(),
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $box->id,
@@ -265,7 +266,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => $this->express->id,
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-07',
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $this->expenseParentCategory->id,
@@ -325,7 +325,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => $this->golio->id,
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-07',
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $this->expenseParentCategory->id,
@@ -374,7 +373,6 @@ class KeuanganInputTransaksiTest extends TestCase
             Livewire::test(KeuanganInputTransaksi::class)
                 ->fillForm([
                     'account_id' => $this->ekspansi->id,
-                    'period' => '2026-10',
                     'transaction_date' => '2026-10-07',
                     'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                     'parent_category_id' => $this->expenseParentCategory->id,
@@ -397,7 +395,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => $this->express->id,
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-07',
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $this->expenseParentCategory->id,
@@ -424,7 +421,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => $this->express->id,
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-07',
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $this->incomeParentCategory->id,
@@ -498,7 +494,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => $this->express->id,
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-07',
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $this->expenseParentCategory->id,
@@ -520,7 +515,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => 99999,
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-07',
                 'transaction_type' => 'transfer',
                 'parent_category_id' => $this->expenseParentCategory->id,
@@ -563,7 +557,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => $this->express->id,
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-07',
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $this->expenseParentCategory->id,
@@ -578,9 +571,9 @@ class KeuanganInputTransaksiTest extends TestCase
             ->call('simpan')
             ->assertHasNoFormErrors()
             ->assertSet('data.account_id', $this->express->id)
-            ->assertSet('data.period', '2026-10')
             ->assertSet('data.transaction_type', FinancialTransaction::TYPE_EXPENSE)
-            ->assertSet('data.transaction_date', fn ($value): bool => Carbon::parse($value)->isToday())
+            ->assertSet('data.transaction_date', fn ($value): bool => Carbon::parse($value)->toDateString() === '2026-10-07')
+            ->assertSee('Periode laporan otomatis: Oktober 2026')
             ->assertSet('data.amount', null)
             ->assertSet('data.parent_category_id', null)
             ->assertSet('data.category_id', null)
@@ -600,7 +593,6 @@ class KeuanganInputTransaksiTest extends TestCase
         Livewire::test(KeuanganInputTransaksi::class)
             ->fillForm([
                 'account_id' => $this->express->id,
-                'period' => Carbon::today()->format('Y-m'),
                 'transaction_date' => Carbon::today()->toDateString(),
                 'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
                 'parent_category_id' => $this->expenseParentCategory->id,
@@ -675,6 +667,7 @@ class KeuanganInputTransaksiTest extends TestCase
 
         // Selecting account & switching pilihan mengganti active state secara eksklusif (single selection)
         $component
+            ->assertFormFieldDoesNotExist('period')
             ->fillForm(['account_id' => $this->express->id])
             ->assertSet('data.account_id', $this->express->id)
             ->fillForm([
@@ -686,7 +679,6 @@ class KeuanganInputTransaksiTest extends TestCase
             ->assertSet('data.transaction_type', FinancialTransaction::TYPE_EXPENSE)
             ->assertSet('data.payment_status', FinancialTransaction::PAYMENT_STATUS_UTANG)
             ->fillForm([
-                'period' => '2026-10',
                 'transaction_date' => '2026-10-12',
                 'parent_category_id' => $this->expenseParentCategory->id,
                 'category_id' => $this->expenseCategory->id,
@@ -706,6 +698,18 @@ class KeuanganInputTransaksiTest extends TestCase
         $this->assertSame(FinancialTransaction::TYPE_EXPENSE, $saved->transaction_type);
         $this->assertSame(FinancialTransaction::PAYMENT_STATUS_UTANG, $saved->payment_status);
         $this->assertSame(250000, $saved->amount);
+        $this->assertSame(2026, $saved->period_year);
+        $this->assertSame(10, $saved->period_month);
+
+        $start = Carbon::create(2026, 10, 1)->startOfMonth();
+        $end = Carbon::create(2026, 10, 1)->endOfMonth();
+
+        $keuanganSummary = app(KeuanganService::class)->summary($start, $end);
+        $this->assertSame(250000, (int) $keuanganSummary['expense']);
+
+        $rekapReport = app(RekapPerbulanService::class)->getReportData(2026, 10);
+        $rekapUtang = collect($rekapReport['summary'])->firstWhere('key', 'utang');
+        $this->assertSame(250000, (int) ($rekapUtang['nominal'] ?? 0));
     }
 
     public function test_compiled_filament_theme_css_memiliki_rule_active_state_toggle_buttons(): void
