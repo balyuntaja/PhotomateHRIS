@@ -7,6 +7,7 @@ use App\Models\Cabang;
 use App\Models\FinancialAccount;
 use App\Models\FinancialCategory;
 use App\Models\FinancialParentCategory;
+use App\Models\FinancialParty;
 use App\Models\FinancialPaymentMethod;
 use App\Models\FinancialTransaction;
 use App\Models\Karyawan;
@@ -235,7 +236,11 @@ class RekapPerbulanPageTest extends TestCase
             ->assertSee('SUMMARY SEPTEMBER')
             ->assertSee('INCOME SEPTEMBER')
             ->assertSee('EXPENSES SEPTEMBER')
-            ->assertSee('UTANG')
+            ->assertDontSee('Bayar per bulan')
+            ->assertDontSee('Sisa Waktu')
+            ->assertDontSee('Total Utang')
+            ->assertDontSee('KUR Modal')
+            ->assertDontSee('Tidak ada catatan kewajiban utang aktif')
             ->assertSee('Janus')
             ->assertSee('Golio')
             ->assertSee('Express')
@@ -245,8 +250,220 @@ class RekapPerbulanPageTest extends TestCase
             ->assertSee('Rp 37.763.000')
             ->assertSee('540') // Lembar
             ->assertSee('377') // Sesi
-            ->assertSee('KUR Modal')
             ->assertSee('Export PDF');
+    }
+
+    public function test_summary_hutang_mengambil_total_kategori_hutang_di_expenses_dan_card_utang_hilang(): void
+    {
+        $this->actingAs($this->financeUser);
+
+        $ekspansiAccount = FinancialAccount::where('name', 'Ekspansi')->firstOrFail();
+        $expressAccount = FinancialAccount::where('name', 'Photomate Express')->firstOrFail();
+        $golioAccount = FinancialAccount::where('name', 'Golio')->firstOrFail();
+        $janusAccount = FinancialAccount::where('name', 'Janus')->firstOrFail();
+
+        $aldo = FinancialParty::firstOrCreate(
+            ['name' => 'Aldo'],
+            ['type' => FinancialParty::TYPE_OTHER, 'is_active' => true]
+        );
+
+        $hutangParent = FinancialParentCategory::firstOrCreate(
+            ['name' => 'Hutang'],
+            ['is_active' => true]
+        );
+
+        $hutangKurCategory = FinancialCategory::firstOrCreate(
+            ['name' => 'Hutang KUR', 'transaction_type' => FinancialCategory::TYPE_EXPENSE],
+            ['parent_category_id' => $hutangParent->id, 'is_active' => true]
+        );
+        $hutangKurCategory->update(['parent_category_id' => $hutangParent->id]);
+
+        // Pendapatan & pengeluaran lain di Desember 2026 untuk memastikan tidak ada regresi
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_INCOME,
+            'amount' => 10000000,
+            'parent_category_id' => $this->boothIncomeParent->id,
+            'category_id' => $this->boothIncomeCategory->id,
+            'account_id' => $expressAccount->id,
+            'transaction_date' => '2026-12-10',
+            'description' => 'Income Express Des',
+        ]);
+
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 2000000,
+            'parent_category_id' => $this->boxParent->id,
+            'category_id' => $this->boxCategory->id,
+            'account_id' => $janusAccount->id,
+            'transaction_date' => '2026-12-11',
+            'description' => 'Box Des',
+        ]);
+
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 1500000,
+            'parent_category_id' => $this->gajiParent->id,
+            'category_id' => $this->gajiCategory->id,
+            'account_id' => $golioAccount->id,
+            'transaction_date' => '2026-12-12',
+            'description' => 'Gaji Des',
+        ]);
+
+        // Transaksi Hutang KUR Desember 2026: Akun Ekspansi, Lunas, Rp 1.300.000
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 1300000,
+            'parent_category_id' => $hutangParent->id,
+            'category_id' => $hutangKurCategory->id,
+            'account_id' => $ekspansiAccount->id,
+            'party_id' => $aldo->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => '2026-12-15',
+            'description' => 'Angsuran Hutang KUR Des',
+        ]);
+
+        // Transaksi Hutang bulan Sept, Okt, Nov 2026 lintas akun (termasuk Ekspansi, Janus, Golio, Express)
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 1300000,
+            'parent_category_id' => $hutangParent->id,
+            'category_id' => $hutangKurCategory->id,
+            'account_id' => $ekspansiAccount->id,
+            'party_id' => $aldo->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => '2026-09-15',
+            'description' => 'Angsuran Hutang KUR Sept',
+        ]);
+
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 1300000,
+            'parent_category_id' => $hutangParent->id,
+            'category_id' => $hutangKurCategory->id,
+            'account_id' => $ekspansiAccount->id,
+            'party_id' => $aldo->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => '2026-10-15',
+            'description' => 'Angsuran Hutang KUR Okt',
+        ]);
+
+        // November: 1.300.000 (Ekspansi, Lunas) + 700.000 (Janus, Utang) + 500.000 (Golio, Lunas) + 300.000 (Express, Lunas) = 2.800.000
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 1300000,
+            'parent_category_id' => $hutangParent->id,
+            'category_id' => $hutangKurCategory->id,
+            'account_id' => $ekspansiAccount->id,
+            'party_id' => $aldo->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => '2026-11-15',
+            'description' => 'Angsuran Hutang KUR Nov Ekspansi',
+        ]);
+
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 700000,
+            'parent_category_id' => $hutangParent->id,
+            'category_id' => $hutangKurCategory->id,
+            'account_id' => $janusAccount->id,
+            'party_id' => $aldo->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_UTANG,
+            'due_date' => '2026-12-20',
+            'counterparty' => 'Vendor Hutang',
+            'transaction_date' => '2026-11-16',
+        ]);
+
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 500000,
+            'parent_category_id' => $hutangParent->id,
+            'category_id' => $hutangKurCategory->id,
+            'account_id' => $golioAccount->id,
+            'party_id' => $aldo->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => '2026-11-17',
+        ]);
+
+        FinancialTransaction::create([
+            'transaction_type' => FinancialTransaction::TYPE_EXPENSE,
+            'amount' => 300000,
+            'parent_category_id' => $hutangParent->id,
+            'category_id' => $hutangKurCategory->id,
+            'account_id' => $expressAccount->id,
+            'party_id' => $aldo->id,
+            'payment_status' => FinancialTransaction::PAYMENT_STATUS_LUNAS,
+            'transaction_date' => '2026-11-18',
+        ]);
+
+        $service = app(RekapPerbulanService::class);
+
+        // Verifikasi Desember 2026
+        $decReport = $service->getReportData(2026, 12);
+        $decSummary = collect($decReport['summary'])->keyBy('key');
+
+        $this->assertSame(1300000, $decReport['expense_matrix']['matrix']['Hutang']['total']);
+        $this->assertSame(1300000, $decReport['expense_matrix']['total_hutang']);
+        $this->assertSame(1300000, $decSummary['utang']['nominal']);
+        $this->assertSame('Hutang', $decSummary['utang']['keterangan']);
+        $this->assertSame(13.0, $decSummary['utang']['persentase']);
+
+        // Komponen lainnya tidak berubah / tidak regresi
+        $this->assertSame(10000000, $decSummary['income']['nominal']);
+        $this->assertSame(10000000, $decSummary['nett_profit']['nominal']);
+        $this->assertSame(3000000, $decSummary['laba_ditahan']['nominal']);
+        $this->assertSame(1500000, $decSummary['gaji']['nominal']);
+        $this->assertSame(2000000, $decReport['expense_matrix']['matrix']['Box']['total']);
+        $this->assertSame(3300000, $decSummary['expenses']['nominal']); // 2.000.000 Box + 1.300.000 Hutang
+
+        // Verifikasi September, Oktober, November 2026 dinamis mengikuti periode masing-masing
+        $sepReport = $service->getReportData(2026, 9);
+        $octReport = $service->getReportData(2026, 10);
+        $novReport = $service->getReportData(2026, 11);
+        $augReport = $service->getReportData(2026, 8);
+
+        $this->assertSame(1300000, $sepReport['expense_matrix']['matrix']['Hutang']['total']);
+        $this->assertSame(1300000, collect($sepReport['summary'])->firstWhere('key', 'utang')['nominal']);
+
+        $this->assertSame(1300000, $octReport['expense_matrix']['matrix']['Hutang']['total']);
+        $this->assertSame(1300000, collect($octReport['summary'])->firstWhere('key', 'utang')['nominal']);
+
+        $this->assertSame(2800000, $novReport['expense_matrix']['matrix']['Hutang']['total']);
+        $this->assertSame(2800000, collect($novReport['summary'])->firstWhere('key', 'utang')['nominal']);
+
+        $this->assertSame(0, $augReport['expense_matrix']['matrix']['Hutang']['total']);
+        $this->assertSame(0, collect($augReport['summary'])->firstWhere('key', 'utang')['nominal']);
+
+        // Verifikasi UI Livewire Desember 2026
+        Livewire::test(RekapPerbulan::class)
+            ->set('data.bulan', 12)
+            ->set('data.tahun', 2026)
+            ->assertSee('SUMMARY DESEMBER')
+            ->assertSee('EXPENSES DESEMBER')
+            ->assertSee('Hutang')
+            ->assertSee('Rp 1.300.000')
+            ->assertDontSee('Bayar per bulan')
+            ->assertDontSee('Sisa Waktu')
+            ->assertDontSee('Total Utang')
+            ->assertDontSee('Tidak ada catatan kewajiban utang aktif');
+
+        // Verifikasi PDF Desember 2026 tetap berhasil digenerate dan tidak memuat tabel UTANG
+        $pdfHtml = view('pdf.rekap-perbulan', [
+            'report' => $decReport,
+            'judulDokumen' => 'Rekap Perbulan Photomate',
+            'periode' => $decReport['period']['label'],
+            'perusahaan' => Perusahaan::first(),
+            'tanggalCetak' => now()->format('d/m/Y H:i'),
+        ])->render();
+        $this->assertStringContainsString('SUMMARY DESEMBER', $pdfHtml);
+        $this->assertStringContainsString('EXPENSES DESEMBER', $pdfHtml);
+        $this->assertStringContainsString('Hutang', $pdfHtml);
+        $this->assertStringContainsString('Rp 1.300.000', $pdfHtml);
+        $this->assertStringNotContainsString('Bayar per bulan', $pdfHtml);
+        $this->assertStringNotContainsString('Total Utang', $pdfHtml);
+
+        $this->get('/keuangan/rekap-perbulan/cetak?bulan=12&tahun=2026')
+            ->assertOk()
+            ->assertHeader('content-type', 'application/pdf');
     }
 
     public function test_cetak_pdf_rekap_perbulan_menghasilkan_dokumen_pdf_landscape(): void

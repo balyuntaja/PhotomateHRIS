@@ -79,17 +79,17 @@ class RekapPerbulanService
         // 4. Hitung HPP, Nett Profit, Laba Ditahan per Booth
         $boothTable = $this->buildBoothTable($incomeData, $sessionStats, $expenseMatrix, $expressEventsData, $janusHppData, $golioHppData);
 
-        // 5. Data Tabel Utang
+        // 5. Data Tabel Utang (dipertahankan untuk kompatibilitas struktur return; tidak dipakai di Summary/UI)
         $utangTable = $this->getUtangTable($start, $end);
 
-        // 6. Summary Keuangan Bulanan
+        // 6. Summary Keuangan Bulanan (Hutang diambil langsung dari total kategori Hutang pada tabel Expenses)
         $summary = $this->buildSummary(
             $boothTable['total']['income'],
             $boothTable['total']['nett_profit'],
             $expenseMatrix['total_gaji'],
             $boothTable['total']['laba_ditahan'],
             $expenseMatrix['operational_expenses'],
-            $utangTable['total_perbulan']
+            $expenseMatrix['total_hutang']
         );
 
         // 7. Visualisasi Charts (Donut & 6-Month Trend)
@@ -423,6 +423,7 @@ class RekapPerbulanService
      *     column_totals: array<string, int>,
      *     grand_total: int,
      *     total_gaji: int,
+     *     total_hutang: int,
      *     operational_expenses: int,
      *     hpp_by_booth: array<string, int>
      * }
@@ -494,6 +495,7 @@ class RekapPerbulanService
             ->get();
 
         $totalGaji = 0;
+        $totalHutang = 0;
         $hppByBooth = array_fill_keys($booths, 0);
 
         foreach ($expenses as $expense) {
@@ -521,6 +523,10 @@ class RekapPerbulanService
                 $totalGaji += $amt;
             }
 
+            if (strtolower($cat) === 'hutang') {
+                $totalHutang += $amt;
+            }
+
             // Identifikasi apakah kategori ini merupakan HPP booth
             if ($this->isHppCategory($cat)) {
                 $hppByBooth[$booth] = ($hppByBooth[$booth] ?? 0) + $amt;
@@ -545,6 +551,7 @@ class RekapPerbulanService
             'column_totals' => $columnTotals,
             'grand_total' => $grandTotal,
             'total_gaji' => $totalGaji,
+            'total_hutang' => $totalHutang,
             'operational_expenses' => $operationalExpenses,
             'hpp_by_booth' => $hppByBooth,
         ];
@@ -1002,7 +1009,7 @@ class RekapPerbulanService
             ],
             [
                 'key' => 'utang',
-                'keterangan' => 'Utang',
+                'keterangan' => 'Hutang',
                 'nominal' => $utang,
                 'persentase' => $calcPct($utang),
                 'tone' => 'warning', // kuning

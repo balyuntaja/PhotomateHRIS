@@ -133,6 +133,7 @@ class RekapPerbulanServiceTest extends TestCase
         $this->assertSame('danger', $keyed['expenses']['tone']);
 
         $this->assertSame(round((2659250 / 37763000) * 100, 2), $keyed['utang']['persentase']);
+        $this->assertSame('Hutang', $keyed['utang']['keterangan']);
         $this->assertSame('warning', $keyed['utang']['tone']);
     }
 

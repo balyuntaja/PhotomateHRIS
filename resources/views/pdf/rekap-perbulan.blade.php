@@ -4,7 +4,6 @@
     $period = $report['period'];
     $summary = $report['summary'];
     $boothTable = $report['booth_table'];
-    $utangTable = $report['utang_table'];
     $expenseMatrix = $report['expense_matrix'];
     $donutChart = $report['donut_chart'];
     $trendChart = $report['trend_chart'];
@@ -417,89 +416,45 @@
         </tr>
     </table>
 
-    {{-- Bottom Section: Utang & Expenses Tables --}}
-    <table class="row-table">
-        <tr>
-            {{-- UTANG TABLE --}}
-            <td class="col-left">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th colspan="4" class="header-salmon">UTANG</th>
-                        </tr>
-                        <tr class="sub-header">
-                            <th class="text-left">Keterangan</th>
-                            <th class="text-center">Sisa Wkt</th>
-                            <th class="text-right">Total Utang</th>
-                            <th class="text-right">Perbulan</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @forelse($utangTable['rows'] as $utang)
-                            <tr>
-                                <td class="text-left font-bold">{{ $utang['keterangan'] }}</td>
-                                <td class="text-center font-mono">{{ $utang['sisa_waktu'] }} bln</td>
-                                <td class="text-right font-mono">{{ RupiahHelper::format($utang['total_utang']) }}</td>
-                                <td class="text-right font-mono font-bold">{{ RupiahHelper::format($utang['perbulan']) }}</td>
-                            </tr>
-                        @empty
-                            <tr>
-                                <td colspan="4" class="text-center" style="color: #94a3b8; font-style: italic; padding: 6px;">
-                                    Tidak ada catatan kewajiban utang aktif
-                                </td>
-                            </tr>
-                        @endforelse
-                        <tr class="total-row">
-                            <td colspan="3" class="text-left">Bayar per bulan</td>
-                            <td class="text-right font-mono">{{ RupiahHelper::format($utangTable['total_perbulan']) }}</td>
-                        </tr>
-                    </tbody>
-                </table>
-            </td>
-
-            {{-- EXPENSES PER CABANG TABLE --}}
-            <td class="col-right">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th colspan="5" class="header-yellow">EXPENSES {{ strtoupper($period['month_name']) }}</th>
-                        </tr>
-                        <tr class="sub-header">
-                            <th class="text-left">Kategori</th>
-                            <th class="text-right">Janus</th>
-                            <th class="text-right">Golio</th>
-                            <th class="text-right">Express</th>
-                            <th class="text-right">Total</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach($expenseMatrix['categories'] as $cat)
-                            @php
-                                $rMat = $expenseMatrix['matrix'][$cat] ?? ['Janus' => 0, 'Golio' => 0, 'Express' => 0, 'total' => 0];
-                            @endphp
-                            <tr>
-                                <td class="text-left font-bold">{{ $cat }}</td>
-                                <td class="text-right font-mono">{{ RupiahHelper::format($rMat['Janus'] ?? 0) }}</td>
-                                <td class="text-right font-mono">{{ RupiahHelper::format($rMat['Golio'] ?? 0) }}</td>
-                                <td class="text-right font-mono">{{ RupiahHelper::format($rMat['Express'] ?? 0) }}</td>
-                                <td class="text-right font-mono font-bold" style="background-color: #fefce8;">
-                                    {{ RupiahHelper::format($rMat['total'] ?? 0) }}
-                                </td>
-                            </tr>
-                        @endforeach
-                        <tr class="total-row">
-                            <td class="text-left">TOTAL</td>
-                            <td class="text-right font-mono">{{ RupiahHelper::format($expenseMatrix['column_totals']['Janus'] ?? 0) }}</td>
-                            <td class="text-right font-mono">{{ RupiahHelper::format($expenseMatrix['column_totals']['Golio'] ?? 0) }}</td>
-                            <td class="text-right font-mono">{{ RupiahHelper::format($expenseMatrix['column_totals']['Express'] ?? 0) }}</td>
-                            <td class="text-right font-mono" style="background-color: #fef9c3;">
-                                {{ RupiahHelper::format($expenseMatrix['grand_total']) }}
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </td>
-        </tr>
+    {{-- Bottom Section: Expenses Per Cabang (Full Width) --}}
+    <table class="data-table" style="margin-bottom: 8px;">
+        <thead>
+            <tr>
+                <th colspan="5" class="header-yellow">EXPENSES {{ strtoupper($period['month_name']) }}</th>
+            </tr>
+            <tr class="sub-header">
+                <th class="text-left">Kategori</th>
+                <th class="text-right">Janus</th>
+                <th class="text-right">Golio</th>
+                <th class="text-right">Express</th>
+                <th class="text-right">Total</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach($expenseMatrix['categories'] as $cat)
+                @php
+                    $rMat = $expenseMatrix['matrix'][$cat] ?? ['Janus' => 0, 'Golio' => 0, 'Express' => 0, 'total' => 0];
+                @endphp
+                <tr>
+                    <td class="text-left font-bold">{{ $cat }}</td>
+                    <td class="text-right font-mono">{{ RupiahHelper::format($rMat['Janus'] ?? 0) }}</td>
+                    <td class="text-right font-mono">{{ RupiahHelper::format($rMat['Golio'] ?? 0) }}</td>
+                    <td class="text-right font-mono">{{ RupiahHelper::format($rMat['Express'] ?? 0) }}</td>
+                    <td class="text-right font-mono font-bold" style="background-color: #fefce8;">
+                        {{ RupiahHelper::format($rMat['total'] ?? 0) }}
+                    </td>
+                </tr>
+            @endforeach
+            <tr class="total-row">
+                <td class="text-left">TOTAL</td>
+                <td class="text-right font-mono">{{ RupiahHelper::format($expenseMatrix['column_totals']['Janus'] ?? 0) }}</td>
+                <td class="text-right font-mono">{{ RupiahHelper::format($expenseMatrix['column_totals']['Golio'] ?? 0) }}</td>
+                <td class="text-right font-mono">{{ RupiahHelper::format($expenseMatrix['column_totals']['Express'] ?? 0) }}</td>
+                <td class="text-right font-mono" style="background-color: #fef9c3;">
+                    {{ RupiahHelper::format($expenseMatrix['grand_total']) }}
+                </td>
+            </tr>
+        </tbody>
     </table>
 
     {{-- DomPDF Canvas Scriptlet Footer --}}

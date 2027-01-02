@@ -708,8 +708,10 @@ class KeuanganInputTransaksiTest extends TestCase
         $this->assertSame(250000, (int) $keuanganSummary['expense']);
 
         $rekapReport = app(RekapPerbulanService::class)->getReportData(2026, 10);
+        $rekapExpenses = collect($rekapReport['summary'])->firstWhere('key', 'expenses');
         $rekapUtang = collect($rekapReport['summary'])->firstWhere('key', 'utang');
-        $this->assertSame(250000, (int) ($rekapUtang['nominal'] ?? 0));
+        $this->assertSame(250000, (int) ($rekapExpenses['nominal'] ?? 0));
+        $this->assertSame(0, (int) ($rekapUtang['nominal'] ?? 0));
     }
 
     public function test_compiled_filament_theme_css_memiliki_rule_active_state_toggle_buttons(): void

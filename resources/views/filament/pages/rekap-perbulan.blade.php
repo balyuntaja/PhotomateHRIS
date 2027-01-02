@@ -5,7 +5,6 @@
     $period = $report['period'];
     $summary = $report['summary'];
     $boothTable = $report['booth_table'];
-    $utangTable = $report['utang_table'];
     $expenseMatrix = $report['expense_matrix'];
     $donutChart = $report['donut_chart'];
 
@@ -284,122 +283,66 @@
             </div>
         </div>
 
-        {{-- Section 3: Bottom Tables (Utang & Expenses Per Cabang) --}}
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {{-- Left Table: TABEL UTANG --}}
-            <div class="lg:col-span-4 bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
-                {{-- Salmon/Pink Header --}}
-                <div class="bg-rose-200 dark:bg-rose-900/60 text-rose-950 dark:text-rose-100 font-bold px-4 py-2.5 text-center text-xs uppercase tracking-wider border-b border-rose-300 dark:border-rose-800">
-                    UTANG
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-xs border-collapse">
-                        <thead>
-                            <tr class="bg-gray-50 dark:bg-gray-700/50 text-gray-700 dark:text-gray-300 border-b border-gray-200 dark:border-gray-700 font-semibold">
-                                <th class="py-2 px-3 text-left">Keterangan</th>
-                                <th class="py-2 px-2 text-center">Sisa Waktu</th>
-                                <th class="py-2 px-3 text-right">Total Utang</th>
-                                <th class="py-2 px-3 text-right">Perbulan</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-gray-100 dark:divide-gray-700/60">
-                            @forelse($utangTable['rows'] as $utang)
-                                <tr class="hover:bg-gray-50/50 dark:hover:bg-gray-700/20 transition-colors">
-                                    <td class="py-2 px-3 font-medium text-gray-800 dark:text-gray-200">
-                                        {{ $utang['keterangan'] }}
-                                    </td>
-                                    <td class="py-2 px-2 text-center text-gray-600 dark:text-gray-400 font-mono">
-                                        {{ $utang['sisa_waktu'] }} bln
-                                    </td>
-                                    <td class="py-2 px-3 text-right text-gray-800 dark:text-gray-200 font-mono">
-                                        {{ RupiahHelper::format($utang['total_utang']) }}
-                                    </td>
-                                    <td class="py-2 px-3 text-right font-semibold text-gray-900 dark:text-gray-100 font-mono">
-                                        {{ RupiahHelper::format($utang['perbulan']) }}
-                                    </td>
-                                </tr>
-                            @empty
-                                <tr>
-                                    <td colspan="4" class="py-4 px-3 text-center text-gray-400 dark:text-gray-500 italic">
-                                        Tidak ada catatan kewajiban utang aktif
-                                    </td>
-                                </tr>
-                            @endforelse
-                            {{-- Footer Row: Bayar per bulan --}}
-                            <tr class="bg-gray-100/80 dark:bg-gray-700/60 font-bold border-t-2 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white">
-                                <td colspan="3" class="py-2.5 px-3 text-left">
-                                    Bayar per bulan
-                                </td>
-                                <td class="py-2.5 px-3 text-right font-mono text-rose-700 dark:text-rose-400">
-                                    {{ RupiahHelper::format($utangTable['total_perbulan']) }}
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
+        {{-- Section 3: Expenses Per Cabang (Full Width) --}}
+        <div class="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
+            {{-- Yellow/Amber Header --}}
+            <div class="bg-amber-200 dark:bg-amber-900/60 text-amber-950 dark:text-amber-100 font-bold px-4 py-2.5 text-center text-xs uppercase tracking-wider border-b border-amber-300 dark:border-amber-800">
+                EXPENSES {{ strtoupper($period['month_name']) }}
             </div>
-
-            {{-- Right Table: EXPENSES PER CABANG --}}
-            <div class="lg:col-span-8 bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 overflow-hidden">
-                {{-- Yellow/Amber Header --}}
-                <div class="bg-amber-200 dark:bg-amber-900/60 text-amber-950 dark:text-amber-100 font-bold px-4 py-2.5 text-center text-xs uppercase tracking-wider border-b border-amber-300 dark:border-amber-800">
-                    EXPENSES {{ strtoupper($period['month_name']) }}
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-xs border-collapse">
-                        <thead>
-                            <tr class="bg-gray-50 dark:bg-gray-700/50 text-gray-700 dark:text-gray-300 border-b border-gray-200 dark:border-gray-700 font-semibold">
-                                <th class="py-2.5 px-3 text-left min-w-[130px]">Kategori</th>
-                                <th class="py-2.5 px-3 text-right">Janus</th>
-                                <th class="py-2.5 px-3 text-right">Golio</th>
-                                <th class="py-2.5 px-3 text-right">Express</th>
-                                <th class="py-2.5 px-3 text-right font-bold bg-amber-50/50 dark:bg-amber-950/20">Total</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-gray-100 dark:divide-gray-700/60">
-                            @foreach($expenseMatrix['categories'] as $cat)
-                                @php
-                                    $rowMatrix = $expenseMatrix['matrix'][$cat] ?? ['Janus' => 0, 'Golio' => 0, 'Express' => 0, 'total' => 0];
-                                @endphp
-                                <tr class="hover:bg-gray-50/50 dark:hover:bg-gray-700/20 transition-colors">
-                                    <td class="py-2 px-3 font-semibold text-gray-800 dark:text-gray-200">
-                                        {{ $cat }}
-                                    </td>
-                                    <td class="py-2 px-3 text-right text-gray-700 dark:text-gray-300 font-mono">
-                                        {{ RupiahHelper::format($rowMatrix['Janus'] ?? 0) }}
-                                    </td>
-                                    <td class="py-2 px-3 text-right text-gray-700 dark:text-gray-300 font-mono">
-                                        {{ RupiahHelper::format($rowMatrix['Golio'] ?? 0) }}
-                                    </td>
-                                    <td class="py-2 px-3 text-right text-gray-700 dark:text-gray-300 font-mono">
-                                        {{ RupiahHelper::format($rowMatrix['Express'] ?? 0) }}
-                                    </td>
-                                    <td class="py-2 px-3 text-right font-bold text-gray-900 dark:text-gray-100 font-mono bg-amber-50/30 dark:bg-amber-950/10">
-                                        {{ RupiahHelper::format($rowMatrix['total'] ?? 0) }}
-                                    </td>
-                                </tr>
-                            @endforeach
-                            {{-- GRAND TOTAL ROW --}}
-                            <tr class="bg-gray-100/90 dark:bg-gray-700/70 font-extrabold border-t-2 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white">
-                                <td class="py-2.5 px-3 uppercase tracking-wider">
-                                    TOTAL
+            <div class="overflow-x-auto">
+                <table class="w-full text-xs border-collapse">
+                    <thead>
+                        <tr class="bg-gray-50 dark:bg-gray-700/50 text-gray-700 dark:text-gray-300 border-b border-gray-200 dark:border-gray-700 font-semibold">
+                            <th class="py-2.5 px-4 text-left min-w-[160px]">Kategori</th>
+                            <th class="py-2.5 px-4 text-right">Janus</th>
+                            <th class="py-2.5 px-4 text-right">Golio</th>
+                            <th class="py-2.5 px-4 text-right">Express</th>
+                            <th class="py-2.5 px-4 text-right font-bold bg-amber-50/50 dark:bg-amber-950/20">Total</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-gray-100 dark:divide-gray-700/60">
+                        @foreach($expenseMatrix['categories'] as $cat)
+                            @php
+                                $rowMatrix = $expenseMatrix['matrix'][$cat] ?? ['Janus' => 0, 'Golio' => 0, 'Express' => 0, 'total' => 0];
+                            @endphp
+                            <tr class="hover:bg-gray-50/50 dark:hover:bg-gray-700/20 transition-colors">
+                                <td class="py-2 px-4 font-semibold text-gray-800 dark:text-gray-200">
+                                    {{ $cat }}
                                 </td>
-                                <td class="py-2.5 px-3 text-right font-mono">
-                                    {{ RupiahHelper::format($expenseMatrix['column_totals']['Janus'] ?? 0) }}
+                                <td class="py-2 px-4 text-right text-gray-700 dark:text-gray-300 font-mono">
+                                    {{ RupiahHelper::format($rowMatrix['Janus'] ?? 0) }}
                                 </td>
-                                <td class="py-2.5 px-3 text-right font-mono">
-                                    {{ RupiahHelper::format($expenseMatrix['column_totals']['Golio'] ?? 0) }}
+                                <td class="py-2 px-4 text-right text-gray-700 dark:text-gray-300 font-mono">
+                                    {{ RupiahHelper::format($rowMatrix['Golio'] ?? 0) }}
                                 </td>
-                                <td class="py-2.5 px-3 text-right font-mono">
-                                    {{ RupiahHelper::format($expenseMatrix['column_totals']['Express'] ?? 0) }}
+                                <td class="py-2 px-4 text-right text-gray-700 dark:text-gray-300 font-mono">
+                                    {{ RupiahHelper::format($rowMatrix['Express'] ?? 0) }}
                                 </td>
-                                <td class="py-2.5 px-3 text-right font-mono text-amber-900 dark:text-amber-300 bg-amber-100/60 dark:bg-amber-900/40">
-                                    {{ RupiahHelper::format($expenseMatrix['grand_total']) }}
+                                <td class="py-2 px-4 text-right font-bold text-gray-900 dark:text-gray-100 font-mono bg-amber-50/30 dark:bg-amber-950/10">
+                                    {{ RupiahHelper::format($rowMatrix['total'] ?? 0) }}
                                 </td>
                             </tr>
-                        </tbody>
-                    </table>
-                </div>
+                        @endforeach
+                        {{-- GRAND TOTAL ROW --}}
+                        <tr class="bg-gray-100/90 dark:bg-gray-700/70 font-extrabold border-t-2 border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white">
+                            <td class="py-2.5 px-4 uppercase tracking-wider">
+                                TOTAL
+                            </td>
+                            <td class="py-2.5 px-4 text-right font-mono">
+                                {{ RupiahHelper::format($expenseMatrix['column_totals']['Janus'] ?? 0) }}
+                            </td>
+                            <td class="py-2.5 px-4 text-right font-mono">
+                                {{ RupiahHelper::format($expenseMatrix['column_totals']['Golio'] ?? 0) }}
+                            </td>
+                            <td class="py-2.5 px-4 text-right font-mono">
+                                {{ RupiahHelper::format($expenseMatrix['column_totals']['Express'] ?? 0) }}
+                            </td>
+                            <td class="py-2.5 px-4 text-right font-mono text-amber-900 dark:text-amber-300 bg-amber-100/60 dark:bg-amber-900/40">
+                                {{ RupiahHelper::format($expenseMatrix['grand_total']) }}
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
         </div>
 
