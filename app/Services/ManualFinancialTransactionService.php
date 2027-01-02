@@ -40,6 +40,50 @@ class ManualFinancialTransactionService
     }
 
     /**
+     * Parse tanggal secara ketat agar format tidak valid (mis. 2026-02-30) ikut tertolak.
+     */
+    public function parseDateValue(mixed $value): ?Carbon
+    {
+        if (blank($value)) {
+            return null;
+        }
+
+        if ($value instanceof CarbonInterface) {
+            $parsed = Carbon::instance($value)->startOfDay();
+        } elseif (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed === '') {
+                return null;
+            }
+
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmed) === 1) {
+                $parsed = Carbon::createFromFormat('!Y-m-d', $trimmed);
+                if (! $parsed || $parsed->format('Y-m-d') !== $trimmed) {
+                    return null;
+                }
+            } else {
+                try {
+                    $parsed = Carbon::parse($trimmed);
+                } catch (\Throwable) {
+                    return null;
+                }
+            }
+        } else {
+            try {
+                $parsed = Carbon::parse((string) $value);
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        if ($parsed->year < 1900 || $parsed->year > 2100) {
+            return null;
+        }
+
+        return $parsed;
+    }
+
+    /**
      * Validasi header dan seluruh baris transaksi untuk mode Input Massal.
      *
      * @param  array<int, array<string, mixed>>  $rows
@@ -51,7 +95,7 @@ class ManualFinancialTransactionService
      *     summary: array<string, mixed>
      * }
      */
-    public function validateBatch(mixed $accountId, mixed $transactionDate, array $rows): array
+    public function validateBatch(mixed $accountId, array $rows): array
     {
         $headerErrors = [];
         $rowErrors = [];
@@ -64,19 +108,6 @@ class ManualFinancialTransactionService
 
         if (! $resolvedAccountId || ! $account) {
             $headerErrors['account_id'] = 'Akun wajib dipilih dan harus aktif.';
-        }
-
-        $parsedDate = null;
-        if (blank($transactionDate)) {
-            $headerErrors['transaction_date'] = 'Tanggal transaksi wajib diisi.';
-        } else {
-            try {
-                $parsedDate = $transactionDate instanceof CarbonInterface
-                    ? $transactionDate->copy()
-                    : Carbon::parse((string) $transactionDate);
-            } catch (\Throwable) {
-                $headerErrors['transaction_date'] = 'Tanggal transaksi tidak valid.';
-            }
         }
 
         if ($rows === []) {
@@ -96,9 +127,22 @@ class ManualFinancialTransactionService
         $expenseTotal = 0;
         $lunasCount = 0;
         $utangCount = 0;
+        $datesByString = [];
+        $periodsByYm = [];
 
         foreach (array_values($rows) as $index => $row) {
             $errors = [];
+
+            $rawTransactionDate = $row['transaction_date'] ?? null;
+            $parsedRowDate = null;
+            if (blank($rawTransactionDate)) {
+                $errors['transaction_date'] = 'Tanggal transaksi wajib diisi.';
+            } else {
+                $parsedRowDate = $this->parseDateValue($rawTransactionDate);
+                if (! $parsedRowDate) {
+                    $errors['transaction_date'] = 'Tanggal transaksi tidak valid.';
+                }
+            }
 
             $type = (string) ($row['transaction_type'] ?? '');
             if (! array_key_exists($type, FinancialTransaction::TYPE_LABELS)) {
@@ -144,10 +188,11 @@ class ManualFinancialTransactionService
                 if (blank($row['due_date'] ?? null)) {
                     $errors['due_date'] = 'Jatuh tempo wajib diisi untuk transaksi utang.';
                 } else {
-                    try {
-                        $dueDate = Carbon::parse((string) $row['due_date'])->toDateString();
-                    } catch (\Throwable) {
+                    $parsedDueDate = $this->parseDateValue($row['due_date']);
+                    if (! $parsedDueDate) {
                         $errors['due_date'] = 'Tanggal jatuh tempo tidak valid.';
+                    } else {
+                        $dueDate = $parsedDueDate->toDateString();
                     }
                 }
 
@@ -182,9 +227,18 @@ class ManualFinancialTransactionService
                 $lunasCount++;
             }
 
+            if ($parsedRowDate) {
+                $dateString = $parsedRowDate->toDateString();
+                $datesByString[$dateString] = $dateString;
+                $periodsByYm[$parsedRowDate->format('Y-m')] = MonthHelper::formatPeriod(
+                    (int) $parsedRowDate->month,
+                    (int) $parsedRowDate->year,
+                );
+            }
+
             $normalizedRows[$index] = [
                 'account_id' => $resolvedAccountId,
-                'transaction_date' => $parsedDate?->toDateString(),
+                'transaction_date' => $parsedRowDate?->toDateString(),
                 'transaction_type' => $type,
                 'parent_category_id' => $parentId,
                 'category_id' => $categoryId,
@@ -198,7 +252,25 @@ class ManualFinancialTransactionService
             ];
         }
 
-        $period = $parsedDate ? $this->derivePeriodFromDate($parsedDate) : null;
+        ksort($datesByString);
+        ksort($periodsByYm);
+
+        $uniqueDates = array_values($datesByString);
+        $uniquePeriods = array_values($periodsByYm);
+        $minDate = $uniqueDates !== [] ? $uniqueDates[0] : null;
+        $maxDate = $uniqueDates !== [] ? $uniqueDates[count($uniqueDates) - 1] : null;
+
+        $summaryDate = match (true) {
+            count($uniqueDates) === 1 => $uniqueDates[0],
+            count($uniqueDates) > 1 => "{$minDate} s/d {$maxDate}",
+            default => '-',
+        };
+
+        $summaryPeriodLabel = match (true) {
+            count($uniquePeriods) === 0 => '-',
+            count($uniquePeriods) <= 3 => implode(', ', $uniquePeriods),
+            default => count($uniquePeriods).' periode ('.$uniquePeriods[0].' – '.end($uniquePeriods).')',
+        };
 
         return [
             'valid' => $headerErrors === [] && $rowErrors === [],
@@ -208,8 +280,13 @@ class ManualFinancialTransactionService
             'summary' => [
                 'account_id' => $account?->id,
                 'account_name' => $account?->name ?? '-',
-                'transaction_date' => $parsedDate?->toDateString(),
-                'period_label' => $period['label'] ?? '-',
+                'transaction_date' => $summaryDate,
+                'min_date' => $minDate,
+                'max_date' => $maxDate,
+                'unique_dates_count' => count($uniqueDates),
+                'dates' => $uniqueDates,
+                'period_label' => $summaryPeriodLabel,
+                'period_labels' => $uniquePeriods,
                 'total_rows' => count($normalizedRows),
                 'income_count' => $incomeCount,
                 'income_total' => $incomeTotal,
@@ -270,11 +347,10 @@ class ManualFinancialTransactionService
      */
     public function createBatch(
         mixed $accountId,
-        mixed $transactionDate,
         array $rows,
         ?Karyawan $actor = null,
     ): Collection {
-        $validation = $this->validateBatch($accountId, $transactionDate, $rows);
+        $validation = $this->validateBatch($accountId, $rows);
 
         if (! $validation['valid']) {
             $messages = [];

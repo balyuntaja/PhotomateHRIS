@@ -22,7 +22,6 @@ use Filament\Notifications\Notification;
 use Filament\Pages\Concerns\InteractsWithFormActions;
 use Filament\Pages\Page;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
@@ -73,11 +72,6 @@ class KeuanganInputTransaksi extends Page implements HasForms
      * Akun default untuk mode Input Massal.
      */
     public ?int $bulkAccountId = null;
-
-    /**
-     * Tanggal transaksi default (sekaligus penentu periode otomatis) untuk Input Massal.
-     */
-    public ?string $bulkTransactionDate = null;
 
     /**
      * Jenis transaksi default ketika menambah baris baru di Input Massal.
@@ -140,7 +134,6 @@ class KeuanganInputTransaksi extends Page implements HasForms
     {
         $this->form->fill($this->defaultFormState());
 
-        $this->bulkTransactionDate = now()->toDateString();
         $this->bulkRows = [$this->makeBlankBulkRow()];
     }
 
@@ -160,16 +153,22 @@ class KeuanganInputTransaksi extends Page implements HasForms
                 $this->bulkAccountId = (int) $this->data['account_id'];
             }
 
+            $inheritedSingleDate = null;
             if (filled($this->data['transaction_date'] ?? null)) {
-                try {
-                    $this->bulkTransactionDate = Carbon::parse((string) $this->data['transaction_date'])->toDateString();
-                } catch (\Throwable) {
-                    $this->bulkTransactionDate ??= now()->toDateString();
-                }
+                $parsedSingleDate = app(ManualFinancialTransactionService::class)
+                    ->parseDateValue($this->data['transaction_date']);
+                $inheritedSingleDate = $parsedSingleDate?->toDateString();
             }
 
             if ($this->bulkRows === []) {
-                $this->bulkRows = [$this->makeBlankBulkRow()];
+                $this->bulkRows = [$this->makeBlankBulkRow(null, $inheritedSingleDate)];
+            } elseif (
+                $inheritedSingleDate !== null
+                && count($this->bulkRows) === 1
+                && $this->isBulkRowPristine($this->bulkRows[0])
+                && (blank($this->bulkRows[0]['transaction_date'] ?? null) || $this->bulkRows[0]['transaction_date'] === now()->toDateString())
+            ) {
+                $this->bulkRows[0]['transaction_date'] = $inheritedSingleDate;
             }
         } else {
             if (blank($this->data['account_id'] ?? null) && $this->bulkAccountId !== null) {
@@ -395,18 +394,29 @@ class KeuanganInputTransaksi extends Page implements HasForms
         $this->showBulkConfirmModal = false;
 
         $inheritedType = $this->bulkDefaultTransactionType;
-        if ($afterIndex !== null && isset($this->bulkRows[$afterIndex]['transaction_type'])) {
-            $inheritedType = (string) $this->bulkRows[$afterIndex]['transaction_type'];
+        $inheritedDate = now()->toDateString();
+        if ($afterIndex !== null && isset($this->bulkRows[$afterIndex])) {
+            if (isset($this->bulkRows[$afterIndex]['transaction_type'])) {
+                $inheritedType = (string) $this->bulkRows[$afterIndex]['transaction_type'];
+            }
+            if (filled($this->bulkRows[$afterIndex]['transaction_date'] ?? null)) {
+                $inheritedDate = (string) $this->bulkRows[$afterIndex]['transaction_date'];
+            }
         } elseif ($this->bulkRows !== []) {
             $lastRow = end($this->bulkRows);
-            if (is_array($lastRow) && isset($lastRow['transaction_type'])) {
-                $inheritedType = (string) $lastRow['transaction_type'];
+            if (is_array($lastRow)) {
+                if (isset($lastRow['transaction_type'])) {
+                    $inheritedType = (string) $lastRow['transaction_type'];
+                }
+                if (filled($lastRow['transaction_date'] ?? null)) {
+                    $inheritedDate = (string) $lastRow['transaction_date'];
+                }
             }
         }
 
         $newRows = [];
         for ($i = 0; $i < $count; $i++) {
-            $newRows[] = $this->makeBlankBulkRow($inheritedType);
+            $newRows[] = $this->makeBlankBulkRow($inheritedType, $inheritedDate);
         }
 
         $firstNewKey = $newRows[0]['key'];
@@ -438,6 +448,7 @@ class KeuanganInputTransaksi extends Page implements HasForms
 
         $copy = [
             'key' => (string) Str::ulid(),
+            'transaction_date' => $source['transaction_date'] ?? null,
             'transaction_type' => $source['transaction_type'] ?? $this->bulkDefaultTransactionType,
             'parent_category_id' => $source['parent_category_id'] ?? null,
             'category_id' => $source['category_id'] ?? null,
@@ -508,12 +519,6 @@ class KeuanganInputTransaksi extends Page implements HasForms
     public function updatedBulkAccountId(): void
     {
         unset($this->bulkHeaderErrors['account_id']);
-        $this->showBulkConfirmModal = false;
-    }
-
-    public function updatedBulkTransactionDate(): void
-    {
-        unset($this->bulkHeaderErrors['transaction_date']);
         $this->showBulkConfirmModal = false;
     }
 
@@ -665,7 +670,9 @@ class KeuanganInputTransaksi extends Page implements HasForms
             $errorRowCount = count($this->bulkRowErrors);
             $body = $errorRowCount > 0
                 ? "{$errorRowCount} baris masih memiliki isian yang belum lengkap atau tidak valid."
-                : 'Lengkapi Akun dan Tanggal Transaksi terlebih dahulu.';
+                : ($this->bulkHeaderErrors['account_id']
+                    ?? $this->bulkHeaderErrors['rows']
+                    ?? 'Lengkapi Pengaturan Batch terlebih dahulu.');
 
             Notification::make()
                 ->title('Periksa kembali isian Input Massal.')
@@ -735,7 +742,6 @@ class KeuanganInputTransaksi extends Page implements HasForms
 
             $created = app(ManualFinancialTransactionService::class)->createBatch(
                 $this->bulkAccountId,
-                $this->bulkTransactionDate,
                 $rowsToSave,
                 Auth::user(),
             );
@@ -769,8 +775,13 @@ class KeuanganInputTransaksi extends Page implements HasForms
             ->success()
             ->send();
 
-        // Pertahankan Akun, Tanggal Transaksi, dan Jenis default setelah batch berhasil disimpan.
-        $this->bulkRows = [$this->makeBlankBulkRow($this->bulkDefaultTransactionType)];
+        $lastSavedRow = end($this->bulkRows);
+        $nextDefaultDate = is_array($lastSavedRow) && filled($lastSavedRow['transaction_date'] ?? null)
+            ? (string) $lastSavedRow['transaction_date']
+            : now()->toDateString();
+
+        // Pertahankan Akun, Tanggal baris terakhir, dan Jenis default setelah batch berhasil disimpan.
+        $this->bulkRows = [$this->makeBlankBulkRow($this->bulkDefaultTransactionType, $nextDefaultDate)];
         $this->bulkUploads = [];
         $this->bulkHeaderErrors = [];
         $this->bulkRowErrors = [];
@@ -851,15 +862,6 @@ class KeuanganInputTransaksi extends Page implements HasForms
     }
 
     /**
-     * Label periode laporan otomatis dari tanggal transaksi Input Massal.
-     */
-    #[Computed]
-    public function bulkDerivedPeriodLabel(): string
-    {
-        return $this->resolveAutoPeriodLabel($this->bulkTransactionDate);
-    }
-
-    /**
      * Statistik real-time dan indikator kelengkapan baris untuk tabel Input Massal.
      *
      * @return array<string, mixed>
@@ -877,6 +879,9 @@ class KeuanganInputTransaksi extends Page implements HasForms
         $utangCount = 0;
         $rowStatuses = [];
         $rowMissingFields = [];
+        $rowPeriods = [];
+        $uniquePeriods = [];
+        $service = app(ManualFinancialTransactionService::class);
 
         foreach ($this->bulkRows as $index => $row) {
             $type = (string) ($row['transaction_type'] ?? '');
@@ -894,6 +899,15 @@ class KeuanganInputTransaksi extends Page implements HasForms
                 $utangCount++;
             }
 
+            $parsedDate = $service->parseDateValue($row['transaction_date'] ?? null);
+            if ($parsedDate) {
+                $period = $service->derivePeriodFromDate($parsedDate);
+                $rowPeriods[$index] = $period['label'];
+                $uniquePeriods[$parsedDate->format('Y-m')] = $period['label'];
+            } else {
+                $rowPeriods[$index] = '-';
+            }
+
             $missing = $this->detectMissingFields($row);
             $rowMissingFields[$index] = $missing;
 
@@ -909,6 +923,14 @@ class KeuanganInputTransaksi extends Page implements HasForms
             }
         }
 
+        ksort($uniquePeriods);
+        $periodLabels = array_values($uniquePeriods);
+        $periodSummaryLabel = match (true) {
+            $periodLabels === [] => '-',
+            count($periodLabels) <= 2 => implode(', ', $periodLabels),
+            default => count($periodLabels).' periode ('.$periodLabels[0].' – '.end($periodLabels).')',
+        };
+
         return [
             'total_rows' => count($this->bulkRows),
             'ready_count' => $readyCount,
@@ -922,6 +944,9 @@ class KeuanganInputTransaksi extends Page implements HasForms
             'utang_count' => $utangCount,
             'row_statuses' => $rowStatuses,
             'row_missing_fields' => $rowMissingFields,
+            'row_periods' => $rowPeriods,
+            'period_labels' => $periodLabels,
+            'period_summary_label' => $periodSummaryLabel,
         ];
     }
 
@@ -967,14 +992,19 @@ class KeuanganInputTransaksi extends Page implements HasForms
      *
      * @return array<string, mixed>
      */
-    protected function makeBlankBulkRow(?string $transactionType = null): array
+    protected function makeBlankBulkRow(?string $transactionType = null, ?string $transactionDate = null): array
     {
         $resolvedType = array_key_exists((string) $transactionType, FinancialTransaction::TYPE_LABELS)
             ? (string) $transactionType
             : $this->bulkDefaultTransactionType;
 
+        $resolvedDate = filled($transactionDate)
+            ? (string) $transactionDate
+            : now()->toDateString();
+
         return [
             'key' => (string) Str::ulid(),
+            'transaction_date' => $resolvedDate,
             'transaction_type' => $resolvedType,
             'parent_category_id' => null,
             'category_id' => null,
@@ -996,7 +1026,6 @@ class KeuanganInputTransaksi extends Page implements HasForms
     {
         $validation = app(ManualFinancialTransactionService::class)->validateBatch(
             $this->bulkAccountId,
-            $this->bulkTransactionDate,
             $this->bulkRows,
         );
 
@@ -1027,16 +1056,13 @@ class KeuanganInputTransaksi extends Page implements HasForms
 
     protected function resolveAutoPeriodLabel(mixed $transactionDate): string
     {
-        if (blank($transactionDate)) {
+        $service = app(ManualFinancialTransactionService::class);
+        $parsed = $service->parseDateValue($transactionDate);
+        if (! $parsed) {
             return '-';
         }
 
-        try {
-            return app(ManualFinancialTransactionService::class)
-                ->derivePeriodFromDate($transactionDate)['label'];
-        } catch (\Throwable) {
-            return '-';
-        }
+        return $service->derivePeriodFromDate($parsed)['label'];
     }
 
     /**
@@ -1048,6 +1074,10 @@ class KeuanganInputTransaksi extends Page implements HasForms
     protected function detectMissingFields(array $row): array
     {
         $missing = [];
+
+        if (blank($row['transaction_date'] ?? null)) {
+            $missing[] = 'Tanggal Transaksi';
+        }
 
         if (! array_key_exists((string) ($row['transaction_type'] ?? ''), FinancialTransaction::TYPE_LABELS)) {
             $missing[] = 'Jenis';

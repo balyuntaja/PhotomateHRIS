@@ -110,7 +110,11 @@ class KeuanganInputMassalTest extends TestCase
             ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
             ->assertSet('mode', KeuanganInputTransaksi::MODE_BULK)
             ->assertSet('bulkAccountId', $this->janus->id)
-            ->assertSet('bulkTransactionDate', '2026-11-15')
+            ->assertSet('bulkRows.0.transaction_date', '2026-11-15')
+            ->assertSee('1. Pengaturan Batch (Default Akun)')
+            ->assertDontSee('Default Akun & Tanggal')
+            ->assertDontSeeHtml('id="bulk-transaction-date"')
+            ->assertSeeHtml('wire:model.live="bulkRows.0.transaction_date"')
             ->assertSee('Periode Otomatis: November 2026')
             ->assertSee('Simpan Semua Transaksi');
     }
@@ -123,7 +127,7 @@ class KeuanganInputMassalTest extends TestCase
         $component = Livewire::test(KeuanganInputTransaksi::class)
             ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
             ->set('bulkAccountId', $this->express->id)
-            ->set('bulkTransactionDate', '2026-10-08')
+            ->set('bulkRows.0.transaction_date', '2026-10-08')
             ->set('bulkRows.0.transaction_type', FinancialTransaction::TYPE_EXPENSE)
             ->set('bulkRows.0.parent_category_id', $this->expenseParentCategory->id)
             ->set('bulkRows.0.category_id', $this->expenseCategory->id)
@@ -134,12 +138,13 @@ class KeuanganInputMassalTest extends TestCase
         $firstRowKey = $component->get('bulkRows.0.key');
         $component->set("bulkUploads.{$firstRowKey}", UploadedFile::fake()->image('nota-1.png'));
 
-        // Duplikat baris 0 -> menyalin data tetapi membuat key baru & tidak menyalin lampiran
+        // Duplikat baris 0 -> menyalin data termasuk tanggal transaksi, membuat key baru & tidak menyalin lampiran
         $component->call('duplicateBulkRow', 0);
 
         $rowsAfterDup = $component->get('bulkRows');
         $this->assertCount(2, $rowsAfterDup);
         $this->assertNotSame($firstRowKey, $rowsAfterDup[1]['key']);
+        $this->assertSame('2026-10-08', $rowsAfterDup[1]['transaction_date']);
         $this->assertSame(FinancialTransaction::TYPE_EXPENSE, $rowsAfterDup[1]['transaction_type']);
         $this->assertSame($this->expenseParentCategory->id, $rowsAfterDup[1]['parent_category_id']);
         $this->assertSame($this->expenseCategory->id, $rowsAfterDup[1]['category_id']);
@@ -147,10 +152,16 @@ class KeuanganInputMassalTest extends TestCase
         $this->assertSame('Isi ulang tinta', $rowsAfterDup[1]['description']);
         $this->assertArrayNotHasKey($rowsAfterDup[1]['key'], $component->get('bulkUploads'));
 
-        // Tambah 2 baris baru setelah baris 1 -> mewarisi jenis transaksi baris sebelumnya
+        // Ubah tanggal baris 1 agar berbeda dari baris 0, lalu tambah 2 baris setelah baris 1
+        // -> mewarisi tanggal & jenis transaksi baris 1 tanpa mengubah baris 0
+        $component->set('bulkRows.1.transaction_date', '2026-10-11');
         $component->call('addBulkRow', 2, 1);
         $rowsAfterAdd = $component->get('bulkRows');
         $this->assertCount(4, $rowsAfterAdd);
+        $this->assertSame('2026-10-08', $rowsAfterAdd[0]['transaction_date']);
+        $this->assertSame('2026-10-11', $rowsAfterAdd[1]['transaction_date']);
+        $this->assertSame('2026-10-11', $rowsAfterAdd[2]['transaction_date']);
+        $this->assertSame('2026-10-11', $rowsAfterAdd[3]['transaction_date']);
         $this->assertSame(FinancialTransaction::TYPE_EXPENSE, $rowsAfterAdd[2]['transaction_type']);
         $this->assertSame(FinancialTransaction::TYPE_EXPENSE, $rowsAfterAdd[3]['transaction_type']);
 
@@ -161,7 +172,48 @@ class KeuanganInputMassalTest extends TestCase
             ->call('removeBulkRow', 0);
 
         $this->assertCount(1, $component->get('bulkRows'));
+        $this->assertSame(now()->toDateString(), $component->get('bulkRows.0.transaction_date'));
         $this->assertSame([], $component->get('bulkUploads'));
+    }
+
+    public function test_input_massal_mewarisi_tanggal_baris_sebelumnya_saat_tambah_baris_dan_5_baris_serta_duplikat(): void
+    {
+        $this->actingAs($this->managerFinance);
+
+        $component = Livewire::test(KeuanganInputTransaksi::class)
+            ->call('switchMode', KeuanganInputTransaksi::MODE_BULK);
+
+        // Baris awal terisi tanggal hari ini
+        $this->assertSame(now()->toDateString(), $component->get('bulkRows.0.transaction_date'));
+
+        // Ubah tanggal baris 0, lalu klik Tambah Baris (1) -> baris 1 mengikuti tanggal baris 0
+        $component
+            ->set('bulkRows.0.transaction_date', '2026-09-12')
+            ->call('addBulkRow', 1)
+            ->assertSet('bulkRows.1.transaction_date', '2026-09-12');
+
+        // Ubah tanggal baris 1, lalu klik +5 Baris -> seluruh 5 baris baru mengikuti baris 1
+        $component
+            ->set('bulkRows.1.transaction_date', '2026-09-25')
+            ->call('addBulkRow', 5);
+
+        $rowsAfterFive = $component->get('bulkRows');
+        $this->assertCount(7, $rowsAfterFive);
+        $this->assertSame('2026-09-12', $rowsAfterFive[0]['transaction_date']);
+        for ($i = 1; $i <= 6; $i++) {
+            $this->assertSame('2026-09-25', $rowsAfterFive[$i]['transaction_date']);
+        }
+
+        // Ubah tanggal baris 3, lalu duplikat baris 3 (Alt+D) -> salinan menyalin tanggal baris 3
+        $component
+            ->set('bulkRows.3.transaction_date', '2026-10-02')
+            ->call('duplicateBulkRow', 3);
+
+        $rowsAfterDup = $component->get('bulkRows');
+        $this->assertCount(8, $rowsAfterDup);
+        $this->assertSame('2026-10-02', $rowsAfterDup[3]['transaction_date']);
+        $this->assertSame('2026-10-02', $rowsAfterDup[4]['transaction_date']);
+        $this->assertSame('2026-09-25', $rowsAfterDup[5]['transaction_date']);
     }
 
     public function test_input_massal_mereset_subkategori_dan_detail_utang_serta_statistik_realtime(): void
@@ -171,7 +223,7 @@ class KeuanganInputMassalTest extends TestCase
         $component = Livewire::test(KeuanganInputTransaksi::class)
             ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
             ->set('bulkAccountId', $this->golio->id)
-            ->set('bulkTransactionDate', '2026-10-12')
+            ->set('bulkRows.0.transaction_date', '2026-10-12')
             // Baris 0: Income lengkap
             ->set('bulkRows.0.transaction_type', FinancialTransaction::TYPE_INCOME)
             ->set('bulkRows.0.parent_category_id', $this->incomeParentCategory->id)
@@ -182,6 +234,7 @@ class KeuanganInputMassalTest extends TestCase
 
         // Baris 1: Utang lengkap, lalu ubah ke Lunas -> due_date & counterparty harus terhapus
         $component
+            ->set('bulkRows.1.transaction_date', '2026-10-13')
             ->set('bulkRows.1.transaction_type', FinancialTransaction::TYPE_EXPENSE)
             ->set('bulkRows.1.parent_category_id', $this->expenseParentCategory->id)
             ->set('bulkRows.1.category_id', $this->expenseCategory->id)
@@ -199,6 +252,14 @@ class KeuanganInputMassalTest extends TestCase
         $this->assertSame(150000, $statsBefore['expense_total']);
         $this->assertSame(300000, $statsBefore['net_total']);
         $this->assertSame(1, $statsBefore['utang_count']);
+
+        // Kosongkan tanggal baris 0 -> status baris 0 menjadi incomplete dengan missing Tanggal Transaksi
+        $component->set('bulkRows.0.transaction_date', '');
+        $statsMissingDate = $component->instance()->bulkStats;
+        $this->assertSame(1, $statsMissingDate['ready_count']);
+        $this->assertSame(1, $statsMissingDate['incomplete_count']);
+        $this->assertContains('Tanggal Transaksi', $statsMissingDate['row_missing_fields'][0]);
+        $component->set('bulkRows.0.transaction_date', '2026-10-12');
 
         // Ubah status pembayaran Utang -> Lunas
         $component->set('bulkRows.1.payment_status', FinancialTransaction::PAYMENT_STATUS_LUNAS)
@@ -236,15 +297,15 @@ class KeuanganInputMassalTest extends TestCase
         $this->assertSame($party->id, $component->get('bulkRows.0.party_id'));
     }
 
-    public function test_input_massal_menolak_nominal_tidak_valid_utang_tanpa_detail_dan_relasi_kategori_salah(): void
+    public function test_input_massal_menolak_nominal_tidak_valid_utang_tanpa_detail_tanggal_kosong_dan_relasi_kategori_salah(): void
     {
         $this->actingAs($this->managerFinance);
 
         $component = Livewire::test(KeuanganInputTransaksi::class)
             ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
             ->set('bulkAccountId', null)
-            ->set('bulkTransactionDate', '')
-            // Baris 0: nominal 0, category_id salah tipe (incomeCategory dipakai di expense)
+            // Baris 0: tanggal kosong, nominal 0, category_id salah tipe (incomeCategory dipakai di expense)
+            ->set('bulkRows.0.transaction_date', '')
             ->set('bulkRows.0.transaction_type', FinancialTransaction::TYPE_EXPENSE)
             ->set('bulkRows.0.parent_category_id', $this->incomeParentCategory->id)
             ->set('bulkRows.0.category_id', $this->incomeCategory->id)
@@ -254,7 +315,8 @@ class KeuanganInputMassalTest extends TestCase
             ->set('bulkRows.0.due_date', null)
             ->set('bulkRows.0.counterparty', '')
             ->call('addBulkRow', 1)
-            // Baris 1: nominal negatif
+            // Baris 1: tanggal kalender tidak valid & nominal negatif
+            ->set('bulkRows.1.transaction_date', '2026-02-30')
             ->set('bulkRows.1.transaction_type', FinancialTransaction::TYPE_EXPENSE)
             ->set('bulkRows.1.parent_category_id', $this->expenseParentCategory->id)
             ->set('bulkRows.1.category_id', $this->expenseCategory->id)
@@ -268,13 +330,49 @@ class KeuanganInputMassalTest extends TestCase
         $rowErrors = $component->get('bulkRowErrors');
 
         $this->assertArrayHasKey('account_id', $headerErrors);
-        $this->assertArrayHasKey('transaction_date', $headerErrors);
+        $this->assertArrayNotHasKey('transaction_date', $headerErrors);
+        $this->assertArrayHasKey('transaction_date', $rowErrors[0]);
         $this->assertArrayHasKey('category_id', $rowErrors[0]);
         $this->assertArrayHasKey('amount', $rowErrors[0]);
         $this->assertArrayHasKey('party_id', $rowErrors[0]);
         $this->assertArrayHasKey('due_date', $rowErrors[0]);
         $this->assertArrayHasKey('counterparty', $rowErrors[0]);
+        $this->assertArrayHasKey('transaction_date', $rowErrors[1]);
         $this->assertArrayHasKey('amount', $rowErrors[1]);
+
+        $this->assertDatabaseCount('financial_transactions', 0);
+    }
+
+    public function test_input_massal_wajib_isi_tanggal_transaksi_sebelum_simpan(): void
+    {
+        $this->actingAs($this->managerFinance);
+
+        $component = Livewire::test(KeuanganInputTransaksi::class)
+            ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
+            ->set('bulkAccountId', $this->express->id)
+            ->set('bulkRows.0.transaction_date', '2026-10-10')
+            ->set('bulkRows.0.transaction_type', FinancialTransaction::TYPE_INCOME)
+            ->set('bulkRows.0.parent_category_id', $this->incomeParentCategory->id)
+            ->set('bulkRows.0.category_id', $this->incomeCategory->id)
+            ->set('bulkRows.0.amount', '100.000')
+            ->set('bulkRows.0.party_id', $this->pihakUtama->id)
+            ->call('addBulkRow', 1)
+            ->set('bulkRows.1.transaction_date', '')
+            ->set('bulkRows.1.transaction_type', FinancialTransaction::TYPE_EXPENSE)
+            ->set('bulkRows.1.parent_category_id', $this->expenseParentCategory->id)
+            ->set('bulkRows.1.category_id', $this->expenseCategory->id)
+            ->set('bulkRows.1.amount', '50.000')
+            ->set('bulkRows.1.party_id', $this->pihakKedua->id)
+            ->call('prepareBulkSave')
+            ->assertSet('showBulkConfirmModal', false);
+
+        $this->assertSame('Tanggal transaksi wajib diisi.', $component->get('bulkRowErrors.1.transaction_date'));
+        $this->assertDatabaseCount('financial_transactions', 0);
+
+        // Langsung memanggil simpanMassal() tanpa prepareBulkSave juga harus ditolak
+        $component->call('simpanMassal')
+            ->assertSet('showBulkConfirmModal', false)
+            ->assertNotified();
 
         $this->assertDatabaseCount('financial_transactions', 0);
     }
@@ -287,8 +385,8 @@ class KeuanganInputMassalTest extends TestCase
         $component = Livewire::test(KeuanganInputTransaksi::class)
             ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
             ->set('bulkAccountId', $this->express->id)
-            ->set('bulkTransactionDate', '2026-10-20')
-            ->call('addBulkRow', 24); // Total 25 baris (indeks 0..24)
+            ->set('bulkRows.0.transaction_date', '2026-10-20')
+            ->call('addBulkRow', 24); // Total 25 baris (indeks 0..24), seluruh baris mewarisi 2026-10-20
 
         $this->assertCount(25, $component->get('bulkRows'));
 
@@ -353,7 +451,7 @@ class KeuanganInputMassalTest extends TestCase
         $component->call('simpanMassal')
             ->assertSet('showBulkConfirmModal', false)
             ->assertSet('bulkAccountId', $this->express->id)
-            ->assertSet('bulkTransactionDate', '2026-10-20')
+            ->assertSet('bulkRows.0.transaction_date', '2026-10-20')
             ->assertSet('bulkUploads', [])
             ->assertCount('bulkRows', 1)
             ->assertNotified('25 transaksi berhasil disimpan.');
@@ -426,6 +524,130 @@ class KeuanganInputMassalTest extends TestCase
             ->assertCanSeeTableRecords([$transactions[0], $transactions[24]]);
     }
 
+    public function test_input_massal_menyimpan_satu_batch_dengan_tanggal_dan_periode_berbeda_secara_akurat(): void
+    {
+        $this->actingAs($this->managerFinance);
+
+        $component = Livewire::test(KeuanganInputTransaksi::class)
+            ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
+            ->set('bulkAccountId', $this->golio->id)
+            ->call('addBulkRow', 3)
+            // Baris 0: Oktober 2026 (Income 300.000)
+            ->set('bulkRows.0.transaction_date', '2026-10-05')
+            ->set('bulkRows.0.transaction_type', FinancialTransaction::TYPE_INCOME)
+            ->set('bulkRows.0.parent_category_id', $this->incomeParentCategory->id)
+            ->set('bulkRows.0.category_id', $this->incomeCategory->id)
+            ->set('bulkRows.0.amount', '300.000')
+            ->set('bulkRows.0.party_id', $this->pihakUtama->id)
+            ->set('bulkRows.0.description', 'Pelunasan Oktober')
+            // Baris 1: Oktober 2026 (Expense 100.000)
+            ->set('bulkRows.1.transaction_date', '2026-10-28')
+            ->set('bulkRows.1.transaction_type', FinancialTransaction::TYPE_EXPENSE)
+            ->set('bulkRows.1.parent_category_id', $this->expenseParentCategory->id)
+            ->set('bulkRows.1.category_id', $this->expenseCategory->id)
+            ->set('bulkRows.1.amount', '100.000')
+            ->set('bulkRows.1.party_id', $this->pihakKedua->id)
+            ->set('bulkRows.1.description', 'Tinta Oktober')
+            // Baris 2: November 2026 (Income 500.000)
+            ->set('bulkRows.2.transaction_date', '2026-11-03')
+            ->set('bulkRows.2.transaction_type', FinancialTransaction::TYPE_INCOME)
+            ->set('bulkRows.2.parent_category_id', $this->incomeParentCategory->id)
+            ->set('bulkRows.2.category_id', $this->incomeCategory->id)
+            ->set('bulkRows.2.amount', '500.000')
+            ->set('bulkRows.2.party_id', $this->pihakUtama->id)
+            ->set('bulkRows.2.description', 'Pelunasan November')
+            // Baris 3: November 2026 (Expense Utang 200.000)
+            ->set('bulkRows.3.transaction_date', '2026-11-19')
+            ->set('bulkRows.3.transaction_type', FinancialTransaction::TYPE_EXPENSE)
+            ->set('bulkRows.3.parent_category_id', $this->expenseParentCategory->id)
+            ->set('bulkRows.3.category_id', $this->expenseCategory->id)
+            ->set('bulkRows.3.amount', '200.000')
+            ->set('bulkRows.3.party_id', $this->pihakKedua->id)
+            ->set('bulkRows.3.payment_status', FinancialTransaction::PAYMENT_STATUS_UTANG)
+            ->set('bulkRows.3.due_date', '2026-12-01')
+            ->set('bulkRows.3.counterparty', 'Vendor November')
+            ->set('bulkRows.3.description', 'Tinta November');
+
+        $component->call('prepareBulkSave')
+            ->assertSet('showBulkConfirmModal', true)
+            ->assertSet('bulkPreviewSummary.min_date', '2026-10-05')
+            ->assertSet('bulkPreviewSummary.max_date', '2026-11-19')
+            ->assertSet('bulkPreviewSummary.unique_dates_count', 4)
+            ->assertSet('bulkPreviewSummary.period_label', 'Oktober 2026, November 2026')
+            ->assertSee('2026-10-05 s/d 2026-11-19');
+
+        $component->call('simpanMassal')
+            ->assertSet('showBulkConfirmModal', false)
+            ->assertNotified('4 transaksi berhasil disimpan.');
+
+        $transactions = FinancialTransaction::query()->orderBy('id')->get();
+        $this->assertCount(4, $transactions);
+
+        $expectedDates = [
+            ['date' => '2026-10-05', 'year' => 2026, 'month' => 10, 'label' => 'Oktober 2026'],
+            ['date' => '2026-10-28', 'year' => 2026, 'month' => 10, 'label' => 'Oktober 2026'],
+            ['date' => '2026-11-03', 'year' => 2026, 'month' => 11, 'label' => 'November 2026'],
+            ['date' => '2026-11-19', 'year' => 2026, 'month' => 11, 'label' => 'November 2026'],
+        ];
+
+        foreach ($expectedDates as $idx => $expected) {
+            $tx = $transactions[$idx];
+            $this->assertSame($expected['date'], $tx->transaction_date->toDateString());
+            $this->assertSame($expected['year'], $tx->period_year);
+            $this->assertSame($expected['month'], $tx->period_month);
+            $this->assertSame($expected['label'], $tx->period_label);
+
+            $auditLog = FinancialAuditLog::query()
+                ->where('financial_transaction_id', $tx->id)
+                ->where('action', FinancialTransaction::ACTION_CREATED)
+                ->firstOrFail();
+            $this->assertSame($expected['date'], $auditLog->new_data['transaction_date'] ?? null);
+            $this->assertSame($expected['month'], $auditLog->new_data['period_month'] ?? null);
+            $this->assertSame($expected['year'], $auditLog->new_data['period_year'] ?? null);
+        }
+
+        $service = app(KeuanganService::class);
+
+        // Ringkasan & Laba Rugi Oktober 2026 hanya memuat baris 0 & 1
+        $octStart = Carbon::create(2026, 10, 1)->startOfMonth();
+        $octEnd = Carbon::create(2026, 10, 1)->endOfMonth();
+        $octSummary = $service->summary($octStart, $octEnd);
+        $this->assertSame(300000, (int) $octSummary['income']);
+        $this->assertSame(100000, (int) $octSummary['expense']);
+
+        // Ringkasan & Laba Rugi November 2026 hanya memuat baris 2 & 3
+        $novStart = Carbon::create(2026, 11, 1)->startOfMonth();
+        $novEnd = Carbon::create(2026, 11, 1)->endOfMonth();
+        $novSummary = $service->summary($novStart, $novEnd);
+        $this->assertSame(500000, (int) $novSummary['income']);
+        $this->assertSame(200000, (int) $novSummary['expense']);
+
+        // RekapPerbulan terpisah akurat per bulan
+        $rekapOct = app(RekapPerbulanService::class)->getReportData(2026, 10);
+        $rekapNov = app(RekapPerbulanService::class)->getReportData(2026, 11);
+        $this->assertSame(300000, (int) (collect($rekapOct['summary'])->firstWhere('key', 'income')['nominal'] ?? 0));
+        $this->assertSame(500000, (int) (collect($rekapNov['summary'])->firstWhere('key', 'income')['nominal'] ?? 0));
+
+        // Jurnal & Laporan Keuangan memfilter transaksi tepat berdasarkan periode tanggal masing-masing
+        Livewire::test(ListFinancialTransactions::class)
+            ->filterTable('periode', [
+                'preset' => KeuanganService::PRESET_CUSTOM,
+                'dari' => '2026-10-01',
+                'sampai' => '2026-10-31',
+            ])
+            ->assertCanSeeTableRecords([$transactions[0], $transactions[1]])
+            ->assertCanNotSeeTableRecords([$transactions[2], $transactions[3]]);
+
+        Livewire::test(KeuanganReport::class)
+            ->fillForm([
+                'periode' => KeuanganService::PRESET_CUSTOM,
+                'dari' => '2026-11-01',
+                'sampai' => '2026-11-30',
+            ])
+            ->assertCanSeeTableRecords([$transactions[2], $transactions[3]])
+            ->assertCanNotSeeTableRecords([$transactions[0], $transactions[1]]);
+    }
+
     public function test_penyimpanan_massal_atomik_rollback_semua_baris_dan_bersihkan_bukti_jika_gagal_di_tengah(): void
     {
         Storage::fake('public');
@@ -434,13 +656,14 @@ class KeuanganInputMassalTest extends TestCase
         $component = Livewire::test(KeuanganInputTransaksi::class)
             ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
             ->set('bulkAccountId', $this->express->id)
-            ->set('bulkTransactionDate', '2026-10-21')
             ->call('addBulkRow', 1)
+            ->set('bulkRows.0.transaction_date', '2026-10-21')
             ->set('bulkRows.0.transaction_type', FinancialTransaction::TYPE_INCOME)
             ->set('bulkRows.0.parent_category_id', $this->incomeParentCategory->id)
             ->set('bulkRows.0.category_id', $this->incomeCategory->id)
             ->set('bulkRows.0.amount', '100.000')
             ->set('bulkRows.0.party_id', $this->pihakUtama->id)
+            ->set('bulkRows.1.transaction_date', '2026-10-22')
             ->set('bulkRows.1.transaction_type', FinancialTransaction::TYPE_EXPENSE)
             ->set('bulkRows.1.parent_category_id', $this->expenseParentCategory->id)
             ->set('bulkRows.1.category_id', $this->expenseCategory->id)
@@ -481,6 +704,8 @@ class KeuanganInputMassalTest extends TestCase
 
         // Baris di UI tidak hilang agar user bisa mencoba simpan ulang
         $this->assertCount(2, $component->get('bulkRows'));
+        $this->assertSame('2026-10-21', $component->get('bulkRows.0.transaction_date'));
+        $this->assertSame('2026-10-22', $component->get('bulkRows.1.transaction_date'));
     }
 
     public function test_input_massal_menolak_berkas_bukti_format_tidak_valid(): void
@@ -491,7 +716,7 @@ class KeuanganInputMassalTest extends TestCase
         $component = Livewire::test(KeuanganInputTransaksi::class)
             ->call('switchMode', KeuanganInputTransaksi::MODE_BULK)
             ->set('bulkAccountId', $this->express->id)
-            ->set('bulkTransactionDate', '2026-10-21')
+            ->set('bulkRows.0.transaction_date', '2026-10-21')
             ->set('bulkRows.0.transaction_type', FinancialTransaction::TYPE_EXPENSE)
             ->set('bulkRows.0.parent_category_id', $this->expenseParentCategory->id)
             ->set('bulkRows.0.category_id', $this->expenseCategory->id)
@@ -519,7 +744,6 @@ class KeuanganInputMassalTest extends TestCase
         $page = app(KeuanganInputTransaksi::class);
         $page->mode = KeuanganInputTransaksi::MODE_BULK;
         $page->bulkAccountId = $this->express->id;
-        $page->bulkTransactionDate = '2026-10-21';
 
         try {
             $page->simpanMassal();

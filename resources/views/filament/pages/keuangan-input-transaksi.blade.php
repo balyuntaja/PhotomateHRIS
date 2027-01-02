@@ -110,26 +110,26 @@
                 @keydown.meta.enter.prevent="handleShortcutAdd($event)"
                 @keydown.alt.d.prevent="handleShortcutDuplicate($event)"
             >
-                {{-- Header Batch: Akun, Tanggal Transaksi (Periode Otomatis), Default Jenis --}}
+                {{-- Header Batch: Akun & Default Jenis --}}
                 <x-filament::section>
                     <x-slot name="heading">
-                        1. Pengaturan Batch (Default Akun & Tanggal)
+                        1. Pengaturan Batch (Default Akun)
                     </x-slot>
 
                     <x-slot name="description">
-                        Pilih Akun dan Tanggal Transaksi satu kali di sini untuk diterapkan ke seluruh baris pada batch ini.
+                        Pilih Akun untuk diterapkan ke seluruh baris pada batch ini. Tanggal transaksi diatur langsung pada masing-masing baris.
                     </x-slot>
 
                     <x-slot name="headerEnd">
                         <span class="inline-flex items-center gap-1.5 rounded-full bg-primary-50 px-3 py-1 text-xs font-semibold text-primary-700 ring-1 ring-inset ring-primary-600/20 dark:bg-primary-950/60 dark:text-primary-300 dark:ring-primary-400/30">
                             <x-filament::icon icon="heroicon-m-calendar-days" class="h-3.5 w-3.5" />
-                            Periode Otomatis: {{ $this->bulkDerivedPeriodLabel }}
+                            Periode Otomatis: {{ $stats['period_summary_label'] }}
                         </span>
                     </x-slot>
 
                     <div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
                         {{-- Pilihan Akun --}}
-                        <div class="lg:col-span-6">
+                        <div class="lg:col-span-8">
                             <label class="mb-2 block text-sm font-medium text-gray-950 dark:text-white">
                                 Akun / Cabang <span class="text-danger-600">*</span>
                             </label>
@@ -163,36 +163,8 @@
                             @endif
                         </div>
 
-                        {{-- Tanggal Transaksi --}}
-                        <div class="lg:col-span-3">
-                            <label for="bulk-transaction-date" class="mb-2 block text-sm font-medium text-gray-950 dark:text-white">
-                                Tanggal Transaksi <span class="text-danger-600">*</span>
-                            </label>
-
-                            <input
-                                id="bulk-transaction-date"
-                                type="date"
-                                wire:model.live="bulkTransactionDate"
-                                @class([
-                                    'block w-full rounded-lg border bg-white px-3 py-2 text-sm text-gray-950 shadow-sm focus:border-primary-600 focus:outline-none focus:ring-1 focus:ring-primary-600 dark:bg-gray-800 dark:text-white',
-                                    'border-danger-500 ring-1 ring-danger-500' => isset($bulkHeaderErrors['transaction_date']),
-                                    'border-gray-300 dark:border-white/15' => ! isset($bulkHeaderErrors['transaction_date']),
-                                ])
-                            >
-
-                            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                                Periode laporan: <strong class="text-gray-700 dark:text-gray-200">{{ $this->bulkDerivedPeriodLabel }}</strong>
-                            </p>
-
-                            @if (isset($bulkHeaderErrors['transaction_date']))
-                                <p class="mt-1 text-xs font-medium text-danger-600 dark:text-danger-400">
-                                    {{ $bulkHeaderErrors['transaction_date'] }}
-                                </p>
-                            @endif
-                        </div>
-
                         {{-- Default Jenis Baris Baru --}}
-                        <div class="lg:col-span-3">
+                        <div class="lg:col-span-4">
                             <label class="mb-2 block text-sm font-medium text-gray-950 dark:text-white">
                                 Default Jenis Baris Baru
                             </label>
@@ -289,18 +261,19 @@
                     @endif
 
                     <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-white/10">
-                        <table class="min-w-[1160px] w-full divide-y divide-gray-200 text-left text-xs dark:divide-white/10">
+                        <table class="min-w-[1280px] w-full divide-y divide-gray-200 text-left text-xs dark:divide-white/10">
                             <thead class="bg-gray-50 text-[11px] font-semibold uppercase tracking-wide text-gray-600 dark:bg-gray-800/80 dark:text-gray-300">
                                 <tr>
-                                    <th class="w-20 px-2.5 py-2.5"># / Status</th>
+                                    <th class="w-20 whitespace-nowrap px-2.5 py-2.5"># / Status</th>
+                                    <th class="w-36 min-w-[144px] whitespace-nowrap px-2 py-2.5">Tanggal Transaksi</th>
                                     <th class="w-32 px-2 py-2.5">Jenis Transaksi</th>
-                                    <th class="w-44 px-2 py-2.5">Kategori Utama</th>
-                                    <th class="w-44 px-2 py-2.5">Sub Kategori</th>
-                                    <th class="w-40 px-2 py-2.5">Nominal</th>
-                                    <th class="w-48 px-2 py-2.5">Diterima / Dibayar Oleh</th>
-                                    <th class="w-44 px-2 py-2.5">Status Pembayaran</th>
-                                    <th class="min-w-[180px] px-2 py-2.5">Deskripsi</th>
-                                    <th class="w-36 px-2 py-2.5">Bukti</th>
+                                    <th class="w-40 px-2 py-2.5">Kategori Utama</th>
+                                    <th class="w-40 px-2 py-2.5">Sub Kategori</th>
+                                    <th class="w-36 px-2 py-2.5">Nominal</th>
+                                    <th class="w-44 px-2 py-2.5">Diterima / Dibayar Oleh</th>
+                                    <th class="w-40 px-2 py-2.5">Status Pembayaran</th>
+                                    <th class="min-w-[170px] px-2 py-2.5">Deskripsi</th>
+                                    <th class="w-32 px-2 py-2.5">Bukti</th>
                                     <th class="w-20 px-2 py-2.5 text-center">Aksi</th>
                                 </tr>
                             </thead>
@@ -314,6 +287,7 @@
                                         $subOptions = $rowParentId ? ($subCategoryMap[$rowType][$rowParentId] ?? []) : [];
                                         $rowStatus = $stats['row_statuses'][$index] ?? 'incomplete';
                                         $missingFields = $stats['row_missing_fields'][$index] ?? [];
+                                        $rowPeriodLabel = $stats['row_periods'][$index] ?? '-';
                                         $rowErrors = $bulkRowErrors[$index] ?? [];
                                         $isUtang = ($row['payment_status'] ?? FinancialTransaction::PAYMENT_STATUS_LUNAS) === FinancialTransaction::PAYMENT_STATUS_UTANG;
                                         $uploadedFile = $bulkUploads[$rowKey] ?? null;
@@ -365,11 +339,32 @@
                                             </div>
                                         </td>
 
+                                        {{-- Tanggal Transaksi --}}
+                                        <td class="px-2 py-2">
+                                            <div class="space-y-1">
+                                                <input
+                                                    data-bulk-cell-input
+                                                    data-bulk-focus-start
+                                                    type="date"
+                                                    aria-label="Tanggal transaksi baris {{ $index + 1 }}"
+                                                    wire:model.live="bulkRows.{{ $index }}.transaction_date"
+                                                    @keydown.enter.prevent="if (!$event.ctrlKey && !$event.metaKey) { focusNextCell($el); }"
+                                                    @class([
+                                                        'block w-full rounded-lg border bg-white px-2 py-1.5 text-xs text-gray-900 shadow-sm focus:border-primary-600 focus:outline-none focus:ring-1 focus:ring-primary-600 dark:bg-gray-800 dark:text-white',
+                                                        'border-danger-500 ring-1 ring-danger-500' => isset($rowErrors['transaction_date']),
+                                                        'border-gray-300 dark:border-white/15' => ! isset($rowErrors['transaction_date']),
+                                                    ])
+                                                >
+                                                <div class="text-[10px] leading-tight text-gray-500 dark:text-gray-400">
+                                                    Periode: <span class="font-medium text-gray-700 dark:text-gray-300">{{ $rowPeriodLabel }}</span>
+                                                </div>
+                                            </div>
+                                        </td>
+
                                         {{-- Jenis Transaksi --}}
                                         <td class="px-2 py-2">
                                             <select
                                                 data-bulk-cell-input
-                                                data-bulk-focus-start
                                                 wire:model.live="bulkRows.{{ $index }}.transaction_type"
                                                 aria-label="Jenis transaksi baris {{ $index + 1 }}"
                                                 @class([
@@ -618,7 +613,7 @@
 
                                     @if ($rowErrors !== [])
                                         <tr wire:key="bulk-row-err-{{ $rowKey }}" class="bg-danger-50/70 dark:bg-danger-950/25">
-                                            <td colspan="10" class="px-3 py-1.5 text-[11px] font-medium text-danger-700 dark:text-danger-300">
+                                            <td colspan="11" class="px-3 py-1.5 text-[11px] font-medium text-danger-700 dark:text-danger-300">
                                                 <span class="font-semibold">Baris {{ $index + 1 }}:</span>
                                                 {{ implode(' · ', $rowErrors) }}
                                             </td>
@@ -764,10 +759,17 @@
                                     <dt class="text-gray-500 dark:text-gray-400">Akun</dt>
                                     <dd class="font-semibold text-gray-950 dark:text-white">{{ $bulkPreviewSummary['account_name'] ?? '-' }}</dd>
                                 </div>
-                                <div class="flex items-center justify-between py-2.5">
+                                <div class="flex items-center justify-between gap-4 py-2.5">
                                     <dt class="text-gray-500 dark:text-gray-400">Tanggal &amp; Periode</dt>
-                                    <dd class="font-semibold text-gray-950 dark:text-white">
-                                        {{ $bulkPreviewSummary['transaction_date'] ?? '-' }} ({{ $bulkPreviewSummary['period_label'] ?? '-' }})
+                                    <dd class="text-right font-semibold text-gray-950 dark:text-white">
+                                        @if (($bulkPreviewSummary['unique_dates_count'] ?? 0) > 1)
+                                            {{ $bulkPreviewSummary['min_date'] ?? '-' }} s/d {{ $bulkPreviewSummary['max_date'] ?? '-' }}
+                                            <span class="block text-xs font-normal text-gray-500 dark:text-gray-400">
+                                                {{ $bulkPreviewSummary['unique_dates_count'] }} tanggal · {{ $bulkPreviewSummary['period_label'] ?? '-' }}
+                                            </span>
+                                        @else
+                                            {{ $bulkPreviewSummary['transaction_date'] ?? '-' }} ({{ $bulkPreviewSummary['period_label'] ?? '-' }})
+                                        @endif
                                     </dd>
                                 </div>
                                 <div class="flex items-center justify-between py-2.5">
